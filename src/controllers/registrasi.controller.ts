@@ -52,6 +52,7 @@ export const getRegistrasiListHandler = async (
       statusVerifikasi,
       statusPembayaran,
       langkahSekarang,
+      cabangUuid,
       skip,
       take,
     } = req.query;
@@ -62,6 +63,7 @@ export const getRegistrasiListHandler = async (
       statusVerifikasi: statusVerifikasi as string,
       statusPembayaran: statusPembayaran as string,
       langkahSekarang: langkahSekarang ? Number(langkahSekarang) : undefined,
+      cabangUuid: typeof cabangUuid === "string" ? cabangUuid : undefined,
       skip: skip ? Number(skip) : undefined,
       take: take ? Number(take) : undefined,
       scope,

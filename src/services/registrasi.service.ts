@@ -302,6 +302,7 @@ export const getRegistrasiList = async (params: {
   statusVerifikasi?: string;
   statusPembayaran?: string;
   langkahSekarang?: number;
+  cabangUuid?: string;
   skip?: number;
   take?: number;
   isAdmin?: boolean;
@@ -349,9 +350,17 @@ export const getRegistrasiList = async (params: {
     } else if (scope.tingkat === "DPD") {
       if (scope.kodeProvinsi) {
         where.kode_provinsi = scope.kodeProvinsi;
+        // DPD dapat menyaring antrean per cabang dalam cakupan provinsinya
+        if (params.cabangUuid && params.cabangUuid !== "ALL") {
+          where.cabangUuid = params.cabangUuid;
+        }
       } else {
         where.id = "none";
       }
+    }
+  } else if (scope?.isSuperAdmin) {
+    if (params.cabangUuid && params.cabangUuid !== "ALL") {
+      where.cabangUuid = params.cabangUuid;
     }
   } else if (!params.isSuperAdmin && params.cabangId) {
     where.cabangUuid = params.cabangId;
