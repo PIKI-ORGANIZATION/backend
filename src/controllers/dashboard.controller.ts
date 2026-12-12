@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../config/prisma";
 import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
+import { getPublicWilayahStats } from "../services/publicWilayahStats.service";
 
 export const getDashboardStats = async (req: Request, res: Response) => {
   try {
@@ -48,5 +49,25 @@ export const getDashboardStats = async (req: Request, res: Response) => {
   } catch (error) {
     console.error("Dashboard Stats Error:", error);
     res.status(500).json({ message: "Gagal mengambil statistik dashboard" });
+  }
+};
+
+export const getPublicStatistikWilayah = async (
+  _req: Request,
+  res: Response,
+) => {
+  try {
+    const data = await getPublicWilayahStats();
+    res.setHeader("Cache-Control", "public, max-age=60");
+    res.json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    console.error("Public Wilayah Stats Error:", error);
+    res.status(500).json({
+      success: false,
+      message: "Gagal mengambil statistik persebaran wilayah",
+    });
   }
 };

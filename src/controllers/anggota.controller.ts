@@ -135,8 +135,55 @@ export const getAnggotas = async (req: Request, res: Response) => {
     const bidangMinatCond = buildUuidCondition('bidangMinatUuid', req.query);
     if (bidangMinatCond) andConditions.push(bidangMinatCond);
 
-    const cabangCond = buildUuidCondition('cabangUuid', req.query);
-    if (cabangCond) andConditions.push(cabangCond);
+    const rawCabangParam = extractArray(req.query, "cabangUuid");
+    if (typeof rawCabangParam === "string" && uuidRegex.test(rawCabangParam)) {
+      const targetCabang = await prisma.cabang.findUnique({
+        where: { uuid: rawCabangParam },
+        select: {
+          uuid: true,
+          provinsi: true,
+          kabupatenKota: true,
+          dpdRef: { select: { kodeProvinsi: true, dpd: true } },
+          dpcRef: { select: { kode_provinsi: true, kode_kabupaten: true, dpc: true } },
+        },
+      });
+
+      if (targetCabang?.dpdRef?.kodeProvinsi) {
+        // Cabang tingkat DPD: cocokkan langsung cabangUuid, seluruh DPC se-provinsi,
+        // registrasi dengan kode_provinsi sama, serta teks provinsi.
+        const kodeProv = targetCabang.dpdRef.kodeProvinsi;
+        const provName = targetCabang.dpdRef.dpd || targetCabang.provinsi;
+        const dpdOr: any[] = [
+          { cabangUuid: targetCabang.uuid },
+          { cabang: { dpcRef: { kode_provinsi: kodeProv } } },
+          { akun: { registrasiList: { kode_provinsi: kodeProv } } },
+        ];
+        if (provName) {
+          dpdOr.push({ provinsi: { equals: provName, mode: "insensitive" } });
+          dpdOr.push({
+            cabang: { provinsi: { equals: provName, mode: "insensitive" } },
+          });
+        }
+        andConditions.push({ OR: dpdOr });
+      } else if (targetCabang?.dpcRef?.kode_kabupaten) {
+        // Cabang tingkat DPC: cocokkan langsung cabangUuid & registrasi dengan kode_kabupaten sama
+        const kodeKab = targetCabang.dpcRef.kode_kabupaten;
+        const dpcName = targetCabang.dpcRef.dpc || targetCabang.kabupatenKota;
+        const dpcOr: any[] = [
+          { cabangUuid: targetCabang.uuid },
+          { akun: { registrasiList: { kode_kabupaten: kodeKab } } },
+        ];
+        if (dpcName) {
+          dpcOr.push({ kotaDomisili: { contains: dpcName, mode: "insensitive" } });
+        }
+        andConditions.push({ OR: dpcOr });
+      } else {
+        andConditions.push({ cabangUuid: rawCabangParam });
+      }
+    } else {
+      const cabangCond = buildUuidCondition("cabangUuid", req.query);
+      if (cabangCond) andConditions.push(cabangCond);
+    }
 
     // Angkatan range filter
     if (angkatanFrom || angkatanTo) {

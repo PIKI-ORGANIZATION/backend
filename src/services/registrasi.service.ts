@@ -338,6 +338,51 @@ export const getRegistrasiList = async (params: {
   const take = params.take ? Number(params.take) : 10;
   const skip = params.skip ? Number(params.skip) : 0;
 
+  // Helper filter cabang sadar hierarki (DPD mencakup seluruh DPC se-provinsi + kode_provinsi;
+  // DPC mencakup kode_kabupaten + nama dpc/kotaDomisili, selain direct cabangUuid).
+  const buildCabangFilterCondition = async (cabangUuid: string) => {
+    const targetCabang = await prisma.cabang.findUnique({
+      where: { uuid: cabangUuid },
+      select: {
+        uuid: true,
+        provinsi: true,
+        kabupatenKota: true,
+        dpdRef: { select: { kodeProvinsi: true, dpd: true } },
+        dpcRef: { select: { kode_provinsi: true, kode_kabupaten: true, dpc: true } },
+      },
+    });
+
+    if (targetCabang?.dpdRef?.kodeProvinsi) {
+      const kodeProv = targetCabang.dpdRef.kodeProvinsi;
+      const provName = targetCabang.dpdRef.dpd || targetCabang.provinsi;
+      const dpdOr: any[] = [
+        { cabangUuid: targetCabang.uuid },
+        { cabang: { dpcRef: { kode_provinsi: kodeProv } } },
+        { kode_provinsi: kodeProv },
+      ];
+      if (provName) {
+        dpdOr.push({ dpd: { equals: provName, mode: "insensitive" } });
+      }
+      return { OR: dpdOr };
+    }
+
+    if (targetCabang?.dpcRef?.kode_kabupaten) {
+      const kodeKab = targetCabang.dpcRef.kode_kabupaten;
+      const dpcName = targetCabang.dpcRef.dpc || targetCabang.kabupatenKota;
+      const dpcOr: any[] = [
+        { cabangUuid: targetCabang.uuid },
+        { kode_kabupaten: kodeKab },
+      ];
+      if (dpcName) {
+        dpcOr.push({ dpc: { contains: dpcName, mode: "insensitive" } });
+        dpcOr.push({ kotaDomisili: { contains: dpcName, mode: "insensitive" } });
+      }
+      return { OR: dpcOr };
+    }
+
+    return { cabangUuid };
+  };
+
   // ROLE BASED / TERRITORIAL SCOPING
   const scope = params.scope;
   if (scope && !scope.isSuperAdmin) {
@@ -352,7 +397,8 @@ export const getRegistrasiList = async (params: {
         where.kode_provinsi = scope.kodeProvinsi;
         // DPD dapat menyaring antrean per cabang dalam cakupan provinsinya
         if (params.cabangUuid && params.cabangUuid !== "ALL") {
-          where.cabangUuid = params.cabangUuid;
+          const cond = await buildCabangFilterCondition(params.cabangUuid);
+          where.AND = [...(where.AND || []), cond];
         }
       } else {
         where.id = "none";
@@ -360,7 +406,8 @@ export const getRegistrasiList = async (params: {
     }
   } else if (scope?.isSuperAdmin) {
     if (params.cabangUuid && params.cabangUuid !== "ALL") {
-      where.cabangUuid = params.cabangUuid;
+      const cond = await buildCabangFilterCondition(params.cabangUuid);
+      where.AND = [...(where.AND || []), cond];
     }
   } else if (!params.isSuperAdmin && params.cabangId) {
     where.cabangUuid = params.cabangId;
