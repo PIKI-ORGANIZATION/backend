@@ -12,13 +12,14 @@ import {
 ////////////////////////////////////////////////////
 export const getStrukturOrganisasi = async (req: Request, res: Response) => {
   try {
-    const { search, currentPage, pageSize, fixed, periodeUuid } =
+    const { search, currentPage, pageSize, fixed, periodeUuid, cabangUuid } =
       req.query as {
         search?: string;
         currentPage?: string;
         pageSize?: string;
         fixed?: string;
         periodeUuid?: string;
+        cabangUuid?: string;
       };
 
     const scope = req.scope;
@@ -96,6 +97,18 @@ export const getStrukturOrganisasi = async (req: Request, res: Response) => {
           isAktif: true,
         };
       }
+    }
+
+    // Filter cabang untuk halaman publik DPP / DPD / DPC ("pusat" = tingkat DPP)
+    if (cabangUuid) {
+      const cabangFilter =
+        cabangUuid === "pusat"
+          ? { OR: [{ cabangUuid: null }, { cabang: { is: { isCabang: false } } }] }
+          : { cabangUuid };
+      whereCondition.periode = {
+        ...(whereCondition.periode || {}),
+        AND: [...(whereCondition.periode?.AND || []), cabangFilter],
+      };
     }
 
     ////////////////////////////////////////////////////

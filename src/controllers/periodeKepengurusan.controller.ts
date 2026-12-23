@@ -13,12 +13,13 @@ import {
 ////////////////////////////////////////////////////
 export const getPeriodeKepengurusan = async (req: Request, res: Response) => {
   try {
-    const { search, currentPage, pageSize, isAktif, fixed } = req.query as {
+    const { search, currentPage, pageSize, isAktif, fixed, cabangUuid } = req.query as {
       search?: string;
       currentPage?: string;
       pageSize?: string;
       isAktif?: string;
       fixed?: string;
+      cabangUuid?: string;
     };
 
     const scope = req.scope;
@@ -28,6 +29,14 @@ export const getPeriodeKepengurusan = async (req: Request, res: Response) => {
     const skip = (page - 1) * size;
 
     const where: any = {};
+
+    // Filter cabang untuk halaman publik DPP / DPD / DPC ("pusat" = tingkat DPP)
+    const cabangFilter =
+      cabangUuid === "pusat"
+        ? { OR: [{ cabangUuid: null }, { cabang: { is: { isCabang: false } } }] }
+        : cabangUuid
+          ? { cabangUuid }
+          : null;
 
     ////////////////////////////////////////////////////
     // SEARCH
@@ -66,6 +75,10 @@ export const getPeriodeKepengurusan = async (req: Request, res: Response) => {
       if (!includeAll && isAktif === undefined) {
         where.isAktif = true;
       }
+    }
+
+    if (cabangFilter) {
+      where.AND = [...(where.AND || []), cabangFilter];
     }
 
     ////////////////////////////////////////////////////

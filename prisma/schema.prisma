@@ -148,6 +148,8 @@ model Cabang {
   sejarahList            Sejarah[]
   galeriList             Galeri[]
   faqList                FAQ[]
+  programList            ProgramKerja[]
+  agendaList             AgendaKegiatan[]
 }
 
 model MisiCabang {
@@ -228,6 +230,7 @@ model PeriodeKepengurusan {
   update_by    String?              @db.Uuid
   cabang       Cabang?              @relation(fields: [cabangUuid], references: [uuid])
   strukturList StrukturOrganisasi[]
+  programList  ProgramKerja[]
 }
 
 model StrukturOrganisasi {
@@ -271,45 +274,107 @@ model Bidang {
   update_at    DateTime             @updatedAt
   update_by    String?              @db.Uuid
   strukturList StrukturOrganisasi[]
+  programList  ProgramKerja[]
 }
 
+// Program kerja DPP / DPD / DPC per periode kepengurusan
 model ProgramKerja {
-  uuid          String           @id @default(uuid()) @db.Uuid
-  namaProgram   String
-  deskripsi     String?
-  tujuan        String?
-  sasaran       String?
-  bidang        String?
-  statusProgram String           @default("AKTIF")
-  tahun         Int
-  thumbnail     String?
-  insert_at     DateTime         @default(now())
-  insert_by     String?          @db.Uuid
-  update_at     DateTime         @updatedAt
-  update_by     String?          @db.Uuid
-  agendaList    AgendaKegiatan[]
-  insertBy      Akun?            @relation("ProgramInsertBy", fields: [insert_by], references: [uuid])
+  uuid            String               @id @default(uuid()) @db.Uuid
+  namaProgram     String
+  slug            String?              @unique
+  deskripsi       String?
+  tujuan          String?
+  sasaran         String?
+  bidang          String? // label bebas (legacy); gunakan bidangUuid untuk relasi
+  bidangUuid      String?              @db.Uuid
+  periodeUuid     String?              @db.Uuid
+  statusProgram   String               @default("AKTIF") // RENCANA | AKTIF | SELESAI | DITUNDA
+  statusPublikasi String               @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
+  tahun           Int
+  tanggalMulai    DateTime?
+  tanggalSelesai  DateTime?
+  progres         Int                  @default(0) // 0 - 100 (%)
+  thumbnail       String?
+  urutan          Int?
+  cabangUuid      String?              @db.Uuid
+  published_at    DateTime?
+  published_by    String?              @db.Uuid
+  deleted_at      DateTime?
+  deleted_by      String?              @db.Uuid
+  insert_at       DateTime             @default(now())
+  insert_by       String?              @db.Uuid
+  update_at       DateTime             @updatedAt
+  update_by       String?              @db.Uuid
+  agendaList      AgendaKegiatan[]
+  insertBy        Akun?                @relation("ProgramInsertBy", fields: [insert_by], references: [uuid])
+  cabang          Cabang?              @relation(fields: [cabangUuid], references: [uuid])
+  periode         PeriodeKepengurusan? @relation(fields: [periodeUuid], references: [uuid])
+  bidangRef       Bidang?              @relation(fields: [bidangUuid], references: [uuid])
+
+  @@index([cabangUuid])
+  @@index([periodeUuid])
+  @@index([statusPublikasi, tahun])
 }
 
+// Agenda / kegiatan DPP / DPD / DPC (opsional terhubung ke program kerja)
 model AgendaKegiatan {
   uuid            String          @id @default(uuid()) @db.Uuid
   namaAgenda      String
+  slug            String?         @unique
   deskripsi       String?
   tanggalMulai    DateTime
   tanggalSelesai  DateTime?
   lokasi          String?
-  jenisKegiatan   String          @default("OFFLINE")
-  statusAgenda    String          @default("SEGERA")
+  linkLokasi      String?
+  linkMeeting     String?
+  penyelenggara   String?
+  jenisKegiatan   String          @default("OFFLINE") // OFFLINE | ONLINE | HYBRID
+  statusAgenda    String          @default("SEGERA") // SEGERA | BERLANGSUNG | SELESAI | DITUNDA | DIBATALKAN
+  statusPublikasi String          @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
+  isUnggulan      Boolean         @default(false)
   thumbnail       String?
   linkPendaftaran String?
   programUuid     String?         @db.Uuid
+  cabangUuid      String?         @db.Uuid
+  published_at    DateTime?
+  published_by    String?         @db.Uuid
+  deleted_at      DateTime?
+  deleted_by      String?         @db.Uuid
   insert_at       DateTime        @default(now())
   insert_by       String?         @db.Uuid
   update_at       DateTime        @updatedAt
   update_by       String?         @db.Uuid
   insertBy        Akun?           @relation("AgendaInsertBy", fields: [insert_by], references: [uuid])
   program         ProgramKerja?   @relation(fields: [programUuid], references: [uuid])
+  cabang          Cabang?         @relation(fields: [cabangUuid], references: [uuid])
   arsipList       ArsipKegiatan[]
+
+  @@index([cabangUuid])
+  @@index([programUuid])
+  @@index([statusPublikasi, tanggalMulai])
+}
+
+// Bidang profesi anggota PIKI (nasional, dikelola DPP). Dipetakan ke MasterPekerjaan.
+model BidangProfesi {
+  uuid            String            @id @default(uuid()) @db.Uuid
+  nama            String            @unique
+  slug            String            @unique
+  deskripsi       String?
+  ikon            String?
+  gambar          String?
+  urutan          Int?
+  statusPublikasi String            @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
+  published_at    DateTime?
+  published_by    String?           @db.Uuid
+  deleted_at      DateTime?
+  deleted_by      String?           @db.Uuid
+  insert_at       DateTime          @default(now())
+  insert_by       String?           @db.Uuid
+  update_at       DateTime          @updatedAt
+  update_by       String?           @db.Uuid
+  pekerjaanList   MasterPekerjaan[]
+
+  @@map("bidang_profesi")
 }
 
 model ArsipKegiatan {
@@ -581,11 +646,15 @@ model MasterPendidikan {
 }
 
 model MasterPekerjaan {
-  uuid        String    @id @default(uuid()) @db.Uuid
-  nama        String    @unique
-  insert_at   DateTime  @default(now())
-  update_at   DateTime  @updatedAt
-  anggotaList Anggota[]
+  uuid              String         @id @default(uuid()) @db.Uuid
+  nama              String         @unique
+  bidangProfesiUuid String?        @db.Uuid
+  insert_at         DateTime       @default(now())
+  update_at         DateTime       @updatedAt
+  anggotaList       Anggota[]
+  bidangProfesi     BidangProfesi? @relation(fields: [bidangProfesiUuid], references: [uuid], onDelete: SetNull)
+
+  @@index([bidangProfesiUuid])
 }
 
 model MasterBidangStudi {

@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { ApiResponse } from '../utils/apiResponse';
 import { SEJARAH_ORDER_BY } from './sejarah.controller';
+import { PROGRAM_ORDER_BY, PROGRAM_INCLUDE, PUSAT_WHERE } from './programKerja.controller';
 
 // Timeline Sejarah PIKI yang tampil di web (hanya PUBLISHED & belum dihapus)
 const getSejarahAktif = () =>
@@ -10,11 +11,19 @@ const getSejarahAktif = () =>
     orderBy: SEJARAH_ORDER_BY,
   });
 
+// Program kerja tingkat DPP yang tampil di web
+const getProgramAktif = () =>
+  prisma.programKerja.findMany({
+    where: { statusPublikasi: 'PUBLISHED', deleted_at: null, ...PUSAT_WHERE },
+    include: PROGRAM_INCLUDE,
+    orderBy: PROGRAM_ORDER_BY,
+  });
+
 export const getHomeData = async (req: Request, res: Response, next: NextFunction) => {
   try {
     // Fetch all home page related data
     const heroSetting = await prisma.pageSetting.findUnique({ where: { key: 'home_hero' } });
-    const programs = await prisma.programKerja.findMany();
+    const programs = await getProgramAktif();
     const history = await getSejarahAktif();
     const team: any[] = []; // await prisma.teamMember.findMany({ orderBy: { order: 'asc' } });
     
@@ -36,7 +45,7 @@ export const getHomeData = async (req: Request, res: Response, next: NextFunctio
 
 export const getPrograms = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const programs = await prisma.programKerja.findMany();
+    const programs = await getProgramAktif();
     res.json(ApiResponse.success(programs));
   } catch (error) {
     next(error);

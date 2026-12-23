@@ -33,6 +33,11 @@ import periodeKepengurusan from './routes/periodeKepengurusan.routes';
 import jabatan from './routes/jabatan.routes';
 import bidang from './routes/bidang.routes';
 
+// PROGRAM KERJA, AGENDA, BIDANG PROFESI
+import programKerjaRoutes from './routes/programKerja.routes';
+import agendaRoutes from './routes/agenda.routes';
+import bidangProfesiRoutes from './routes/bidangProfesi.routes';
+
 // GALERI
 import albumGaleriRoutes from './routes/albumGaleri.routes';
 import mediaGaleriRoutes from './routes/mediaGaleri.routes';
@@ -86,6 +91,9 @@ app.use('/api/v1/struktur-organisasi', strukturOrganisasiRoutes);
 app.use('/api/v1/periode-kepengurusan', periodeKepengurusan);
 app.use('/api/v1/jabatan', jabatan);
 app.use('/api/v1/bidang', bidang);
+app.use('/api/v1/program-kerja', programKerjaRoutes);
+app.use('/api/v1/agenda', agendaRoutes);
+app.use('/api/v1/bidang-profesi', bidangProfesiRoutes);
 
 app.use('/api/v1/album-galeri', albumGaleriRoutes);
 app.use('/api/v1/media-galeri', mediaGaleriRoutes);
