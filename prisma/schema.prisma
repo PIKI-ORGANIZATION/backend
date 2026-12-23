@@ -59,6 +59,7 @@ model Anggota {
   tempatLahir       String?
   tanggalLahir      DateTime?            @db.Date
   alamat            String?
+  alamatKtp         String?
   bio               String?
   pesanKesan        String?
   angkatan          String?
@@ -681,6 +682,7 @@ model Registrasi {
   tanggalLahir          DateTime        @db.Date
   noWa                  String
   email                 String
+  alamatKtp             String?
   alamatDomisili        String
   fileKtpUrl            String
   dpd                   String?

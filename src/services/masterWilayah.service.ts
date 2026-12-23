@@ -52,9 +52,16 @@ export const getDpdList = async () => {
 };
 
 /**
- * 2. Ambil daftar DPC (Kabupaten/Kota) yang berada di bawah DPD / Kode Provinsi tertentu
+ * 2. Ambil daftar DPC (Kabupaten/Kota).
+ *    - Jika `registeredOnly=true`: HANYA mengembalikan DPC yang resmi terdaftar di tabel `dpd_dpc`
+ *      (lengkap dengan nama DPD pengampu & kode wilayahnya).
+ *    - Default: melengkapi dengan kabupaten/kota dari `data_master_wilayah` bila filter DPD/kode_provinsi diberikan.
  */
-export const getDpcList = async (params: { dpd?: string; kode_provinsi?: string }) => {
+export const getDpcList = async (params: {
+  dpd?: string;
+  kode_provinsi?: string;
+  registeredOnly?: boolean;
+}) => {
   let kodeProv = params.kode_provinsi;
 
   // Jika kode_provinsi belum dikirim, cari dari nama DPD di tabel Dpd atau data_master_wilayah
@@ -123,7 +130,35 @@ export const getDpcList = async (params: { dpd?: string; kode_provinsi?: string 
       .catch(() => []);
   }
 
-  if (!kodeProv && !params.dpd) return list;
+  // Lengkapi nama DPD resmi dari tabel Dpd jika kolom dpd pada dpd_dpc kosong
+  const dpdRows = await prisma.dpd
+    .findMany({
+      where: { deletedAt: null },
+      select: { kodeProvinsi: true, dpd: true },
+    })
+    .catch(() => []);
+  const dpdByCode = new Map<string, string>();
+  for (const row of dpdRows) {
+    if (row.kodeProvinsi && row.dpd) {
+      dpdByCode.set(row.kodeProvinsi.replace(/\./g, "").trim(), row.dpd.trim());
+    }
+  }
+
+  const enrichedList = list.map((item) => {
+    const normKodeProv = (item.kode_provinsi || "").replace(/\./g, "").trim();
+    const resolvedDpd =
+      (item.dpd || "").trim() || dpdByCode.get(normKodeProv) || "";
+    return {
+      ...item,
+      dpd: resolvedDpd,
+    };
+  });
+
+  if (params.registeredOnly || (!kodeProv && !params.dpd)) {
+    return enrichedList;
+  }
+
+  list = enrichedList;
 
   // 2. Lengkapi dengan kabupaten/kota resmi dari data_master_wilayah yang DPC-nya belum terbentuk
   // agar calon anggota di seluruh kabupaten/kota tetap dapat mendaftar.
@@ -219,4 +254,151 @@ export const getMasterKabupaten = async (kode_provinsi?: string) => {
     kode_kabupaten: item.kode_kabupaten,
     nama_kabupaten: item.nama_kabupaten,
   }));
+};
+
+const kecamatanCache = new Map<
+  string,
+  { kode_kabupaten: string; kode_kecamatan: string; nama_kecamatan: string }[]
+>();
+const kelurahanCache = new Map<
+  string,
+  { kode_kecamatan: string; kode_kel_desa: string; nama_kel_desa: string }[]
+>();
+
+function formatWilayahCode(raw: string, level: "kab" | "kec"): string {
+  const trimmed = raw.trim();
+  if (trimmed.includes(".")) return trimmed;
+  if (level === "kab" && /^\d{4}$/.test(trimmed)) {
+    return `${trimmed.slice(0, 2)}.${trimmed.slice(2, 4)}`;
+  }
+  if (level === "kec" && /^\d{6}$/.test(trimmed)) {
+    return `${trimmed.slice(0, 2)}.${trimmed.slice(2, 4)}.${trimmed.slice(4, 6)}`;
+  }
+  return trimmed;
+}
+
+/**
+ * 5. Ambil Master Kecamatan berdasarkan kode_kabupaten.
+ *    Utamakan tabel data_master_wilayah; jika belum terisi, fallback ke wilayah.id + cache memori.
+ */
+export const getMasterKecamatan = async (kode_kabupaten?: string) => {
+  if (!kode_kabupaten) return [];
+
+  const list = await prisma.dataMasterWilayah.groupBy({
+    by: ["kode_kabupaten", "kode_kecamatan", "nama_kecamatan"],
+    where: {
+      kode_kabupaten,
+      kode_kecamatan: { not: null },
+      nama_kecamatan: { not: null },
+    },
+    orderBy: {
+      nama_kecamatan: "asc",
+    },
+  });
+
+  if (list.length > 0) {
+    return list.map((item) => ({
+      kode_kabupaten: item.kode_kabupaten,
+      kode_kecamatan: item.kode_kecamatan,
+      nama_kecamatan: item.nama_kecamatan,
+    }));
+  }
+
+  const normalizedCode = formatWilayahCode(kode_kabupaten, "kab");
+  const cached = kecamatanCache.get(normalizedCode);
+  if (cached) return cached;
+
+  try {
+    const response = await fetch(
+      `https://wilayah.id/api/districts/${encodeURIComponent(normalizedCode)}.json`,
+    );
+    if (!response.ok) return [];
+    const json = (await response.json()) as {
+      data?: { code?: string; name?: string }[];
+    };
+    const rows = (json.data ?? [])
+      .filter((item): item is { code: string; name: string } =>
+        Boolean(item.code && item.name),
+      )
+      .map((item) => ({
+        kode_kabupaten: normalizedCode,
+        kode_kecamatan: item.code,
+        nama_kecamatan: item.name,
+      }))
+      .sort((a, b) => a.nama_kecamatan.localeCompare(b.nama_kecamatan, "id"));
+
+    if (rows.length > 0) {
+      kecamatanCache.set(normalizedCode, rows);
+    }
+    return rows;
+  } catch (error) {
+    console.warn(
+      "[masterWilayah] Gagal mengambil kecamatan dari wilayah.id:",
+      (error as Error).message,
+    );
+    return [];
+  }
+};
+
+/**
+ * 6. Ambil Master Kelurahan/Desa berdasarkan kode_kecamatan.
+ *    Utamakan tabel data_master_wilayah; jika belum terisi, fallback ke wilayah.id + cache memori.
+ */
+export const getMasterKelurahan = async (kode_kecamatan?: string) => {
+  if (!kode_kecamatan) return [];
+
+  const list = await prisma.dataMasterWilayah.groupBy({
+    by: ["kode_kecamatan", "kode_kel_desa", "nama_kel_desa"],
+    where: {
+      kode_kecamatan,
+      kode_kel_desa: { not: null },
+      nama_kel_desa: { not: null },
+    },
+    orderBy: {
+      nama_kel_desa: "asc",
+    },
+  });
+
+  if (list.length > 0) {
+    return list.map((item) => ({
+      kode_kecamatan: item.kode_kecamatan,
+      kode_kel_desa: item.kode_kel_desa,
+      nama_kel_desa: item.nama_kel_desa,
+    }));
+  }
+
+  const normalizedCode = formatWilayahCode(kode_kecamatan, "kec");
+  const cached = kelurahanCache.get(normalizedCode);
+  if (cached) return cached;
+
+  try {
+    const response = await fetch(
+      `https://wilayah.id/api/villages/${encodeURIComponent(normalizedCode)}.json`,
+    );
+    if (!response.ok) return [];
+    const json = (await response.json()) as {
+      data?: { code?: string; name?: string }[];
+    };
+    const rows = (json.data ?? [])
+      .filter((item): item is { code: string; name: string } =>
+        Boolean(item.code && item.name),
+      )
+      .map((item) => ({
+        kode_kecamatan: normalizedCode,
+        kode_kel_desa: item.code,
+        nama_kel_desa: item.name,
+      }))
+      .sort((a, b) => a.nama_kel_desa.localeCompare(b.nama_kel_desa, "id"));
+
+    if (rows.length > 0) {
+      kelurahanCache.set(normalizedCode, rows);
+    }
+    return rows;
+  } catch (error) {
+    console.warn(
+      "[masterWilayah] Gagal mengambil kelurahan dari wilayah.id:",
+      (error as Error).message,
+    );
+    return [];
+  }
 };

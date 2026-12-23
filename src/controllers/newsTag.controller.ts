@@ -79,6 +79,12 @@ export const getNewsTags = async (
     const [tags, total] = await Promise.all([
       prisma.newsTag.findMany({
         where,
+        include: {
+          _count: {
+            select: { news: true },
+          },
+        },
+        orderBy: { nama_tag: "asc" },
         skip,
         take: size,
       }),
@@ -142,9 +148,20 @@ export const getNewsTagByName = async (req: Request, res: Response) => {
 
 export const createNewsTag = async (req: Request, res: Response) => {
     try {
-        const { nama_tag } = req.body;
+        const trimmedTag = String(req.body.nama_tag || "").trim();
+        const duplicate = await prisma.newsTag.findFirst({
+            where: { nama_tag: { equals: trimmedTag, mode: "insensitive" } },
+            select: { uuid: true },
+        });
+        if (duplicate) {
+            return res.status(409).json({
+                message: `Tag "#${trimmedTag}" sudah tersedia.`,
+            });
+        }
+
         const newTag = await prisma.newsTag.create({
-            data: { nama_tag, jumlah_penggunaan: 0 },
+            data: { nama_tag: trimmedTag, jumlah_penggunaan: 0 },
+            include: { _count: { select: { news: true } } },
         });
         
         await clearCachePattern("cache:*:*/tags*");
@@ -159,10 +176,38 @@ export const createNewsTag = async (req: Request, res: Response) => {
 export const updateNewsTag = async (req: Request, res: Response) => {
     try {
         const uuid = req.params.uuid as string;
-        const { nama_tag } = req.body;
+        const { nama_tag, status_tag } = req.body;
+
+        const existing = await prisma.newsTag.findUnique({ where: { uuid } });
+        if (!existing) {
+            return res.status(404).json({ message: "Tag tidak ditemukan" });
+        }
+
+        const updateData: Record<string, unknown> = {};
+        if (nama_tag !== undefined) {
+            const trimmedTag = String(nama_tag).trim();
+            const duplicate = await prisma.newsTag.findFirst({
+                where: {
+                    uuid: { not: uuid },
+                    nama_tag: { equals: trimmedTag, mode: "insensitive" },
+                },
+                select: { uuid: true },
+            });
+            if (duplicate) {
+                return res.status(409).json({
+                    message: `Tag "#${trimmedTag}" sudah digunakan.`,
+                });
+            }
+            updateData.nama_tag = trimmedTag;
+        }
+        if (status_tag && ["ACTIVE", "INACTIVE"].includes(status_tag)) {
+            updateData.status_tag = status_tag;
+        }
+
         const updatedTag = await prisma.newsTag.update({
             where: { uuid },
-            data: { nama_tag },
+            data: updateData,
+            include: { _count: { select: { news: true } } },
         });
 
         await clearCachePattern("cache:*:*/tags*");

@@ -4,6 +4,8 @@ import {
   createMasterPendidikan,
   getMasterPekerjaan,
   createMasterPekerjaan,
+  updateMasterPekerjaan,
+  deleteMasterPekerjaan,
   getMasterBidangStudi,
   createMasterBidangStudi,
   getMasterBidangMinat,
@@ -12,14 +14,33 @@ import {
   getWilayahRegencies,
   getAllWilayahRegencies,
 } from "../controllers/master.controller";
+import { authenticate } from "../middlewares/auth.middleware";
+import { authorize } from "../middlewares/authorize.middleware";
+import { scope } from "../middlewares/scope.middleware";
 
 const router = Router();
+
+const pengelolaPekerjaan = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "BIDANG_PROFESI_MANAGE"),
+];
 
 router.get("/pendidikan", getMasterPendidikan);
 router.post("/pendidikan", createMasterPendidikan);
 
 router.get("/pekerjaan", getMasterPekerjaan);
-router.post("/pekerjaan", createMasterPekerjaan);
+router.post("/pekerjaan", ...pengelolaPekerjaan, createMasterPekerjaan);
+router.post(
+  "/pekerjaan/:uuid/update",
+  ...pengelolaPekerjaan,
+  updateMasterPekerjaan,
+);
+router.post(
+  "/pekerjaan/:uuid/delete",
+  ...pengelolaPekerjaan,
+  deleteMasterPekerjaan,
+);
 
 router.get("/bidang-studi", getMasterBidangStudi);
 router.post("/bidang-studi", createMasterBidangStudi);

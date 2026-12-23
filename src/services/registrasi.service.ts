@@ -17,6 +17,7 @@ export interface CreateRegistrasiDTO {
   tanggalLahir: string | Date;
   noWa: string;
   email: string;
+  alamatKtp?: string;
   alamatDomisili: string;
   fileKtpUrl: string;
   buktiBayarUrl?: string;
@@ -116,6 +117,7 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
         tanggalLahir: new Date(data.tanggalLahir),
         noWa: data.noWa,
         email: data.email,
+        alamatKtp: data.alamatKtp || data.alamatDomisili,
         alamatDomisili: data.alamatDomisili,
         fileKtpUrl: data.fileKtpUrl,
         // akunUuid dihapus karena belum dibuat
@@ -816,6 +818,7 @@ export const aktivasiKta = async (params: {
           namaLengkap: reg.namaLengkap,
           tanggalLahir: reg.tanggalLahir,
           alamat: reg.alamatDomisili,
+          alamatKtp: reg.alamatKtp || reg.alamatDomisili,
           noWa: reg.noWa,
           provinsi: reg.dpd || null,
           kotaDomisili: reg.kotaDomisili || reg.dpc || null,

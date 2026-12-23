@@ -72,6 +72,12 @@ export const getNewsKategori = async (
     const [kategori, total] = await Promise.all([
       prisma.newsKategori.findMany({
         where,
+        include: {
+          _count: {
+            select: { news: true },
+          },
+        },
+        orderBy: { nama_kategori: "asc" },
         skip,
         take: size,
       }),
@@ -129,8 +135,34 @@ export const getNewsKategoriByName = async (req: Request, res: Response) => {
 export const createNewsKategori = async (req: Request, res: Response) => {
     try {
         const { nama, slug, deskripsi } = req.body;
+        const trimmedNama = String(nama || "").trim();
+        const trimmedSlug = String(slug || "").trim().toLowerCase();
+
+        const duplicate = await prisma.newsKategori.findFirst({
+            where: {
+                OR: [
+                    { nama_kategori: { equals: trimmedNama, mode: "insensitive" } },
+                    { slug: { equals: trimmedSlug, mode: "insensitive" } },
+                ],
+            },
+            select: { uuid: true, nama_kategori: true, slug: true },
+        });
+        if (duplicate) {
+            return res.status(409).json({
+                message:
+                    duplicate.slug.toLowerCase() === trimmedSlug
+                        ? `Slug "${trimmedSlug}" sudah digunakan oleh kategori lain.`
+                        : `Kategori "${trimmedNama}" sudah tersedia.`,
+            });
+        }
+
         const newKategori = await prisma.newsKategori.create({
-            data: { nama_kategori: nama, slug, deskripsi },
+            data: {
+                nama_kategori: trimmedNama,
+                slug: trimmedSlug,
+                deskripsi: deskripsi ? String(deskripsi).trim() : null,
+            },
+            include: { _count: { select: { news: true } } },
         });
 
         await clearCachePattern("cache:*:*/kategori*");
@@ -144,10 +176,53 @@ export const createNewsKategori = async (req: Request, res: Response) => {
 export const updateNewsKategori = async (req: Request, res: Response) => {
     try {
         const uuid = req.params.uuid as string;
-        const { nama, slug, deskripsi } = req.body;
+        const { nama, slug, deskripsi, status_kategori } = req.body;
+
+        const existing = await prisma.newsKategori.findUnique({ where: { uuid } });
+        if (!existing) {
+            return res.status(404).json({ message: "Kategori tidak ditemukan" });
+        }
+
+        const updateData: Record<string, unknown> = {};
+        if (nama !== undefined) updateData.nama_kategori = String(nama).trim();
+        if (slug !== undefined) updateData.slug = String(slug).trim().toLowerCase();
+        if (deskripsi !== undefined) {
+            updateData.deskripsi = deskripsi ? String(deskripsi).trim() : null;
+        }
+        if (status_kategori && ["ACTIVE", "INACTIVE"].includes(status_kategori)) {
+            updateData.status_kategori = status_kategori;
+        }
+
+        if (updateData.nama_kategori || updateData.slug) {
+            const orChecks: Record<string, unknown>[] = [];
+            if (updateData.nama_kategori) {
+                orChecks.push({
+                    nama_kategori: {
+                        equals: String(updateData.nama_kategori),
+                        mode: "insensitive",
+                    },
+                });
+            }
+            if (updateData.slug) {
+                orChecks.push({
+                    slug: { equals: String(updateData.slug), mode: "insensitive" },
+                });
+            }
+            const duplicate = await prisma.newsKategori.findFirst({
+                where: { uuid: { not: uuid }, OR: orChecks },
+                select: { uuid: true, slug: true },
+            });
+            if (duplicate) {
+                return res.status(409).json({
+                    message: "Nama atau slug kategori sudah digunakan oleh kategori lain.",
+                });
+            }
+        }
+
         const updatedKategori = await prisma.newsKategori.update({
             where: { uuid },
-            data: { nama_kategori: nama, slug, deskripsi },
+            data: updateData,
+            include: { _count: { select: { news: true } } },
         });
 
         await clearCachePattern("cache:*:*/kategori*");

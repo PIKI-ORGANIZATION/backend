@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "../config/prisma";
 import { ApiResponse } from "../utils/apiResponse";
 import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
+import { getAnggotaUuidsByWilayah } from "../services/publicWilayahStats.service";
 
 /** Resolve Anggota UUID from Akun UUID (for audit FK fields) */
 async function getAnggotaUuid(akunUuid: string): Promise<string | null> {
@@ -24,6 +25,12 @@ export const getAnggotas = async (req: Request, res: Response) => {
       isApprovedByDPP,
       approvalStatus,
       statusKta,
+      statusKeanggotaan,
+      kodeProvinsi,
+      provinsi,
+      kodeKabupaten,
+      bulan,
+      bidangProfesiUuid,
       currentPage,
       pageSize,
       pekerjaanUuid,
@@ -39,6 +46,12 @@ export const getAnggotas = async (req: Request, res: Response) => {
       isApprovedByDPP?: string;
       approvalStatus?: string;
       statusKta?: string;
+      statusKeanggotaan?: string;
+      kodeProvinsi?: string;
+      provinsi?: string;
+      kodeKabupaten?: string;
+      bulan?: string;
+      bidangProfesiUuid?: string;
       currentPage?: string;
       pageSize?: string;
       pekerjaanUuid?: string | string[];
@@ -219,7 +232,90 @@ export const getAnggotas = async (req: Request, res: Response) => {
     }
 
     if (statusKta) {
-      andConditions.push({ statusKta });
+      if (statusKta === "TIDAK_DIISI") {
+        andConditions.push({
+          OR: [{ statusKta: null }, { statusKta: "" }],
+        });
+      } else {
+        andConditions.push({ statusKta });
+      }
+    }
+
+    if (statusKeanggotaan) {
+      if (statusKeanggotaan === "TIDAK_DIISI") {
+        andConditions.push({ statusKeanggotaan: "" });
+      } else {
+        andConditions.push({ statusKeanggotaan });
+      }
+    }
+
+    // Drill-down wilayah (DPD / DPC): gunakan resolver 4-lapis yang sama persis
+    // dengan statistik DPD/DPC agar angka bar chart & dropdown DPC selalu 100% sinkron.
+    if (kodeKabupaten || kodeProvinsi) {
+      const matchedUuids = await getAnggotaUuidsByWilayah({
+        kodeProvinsi: kodeProvinsi ? String(kodeProvinsi) : undefined,
+        kodeKabupaten: kodeKabupaten ? String(kodeKabupaten) : undefined,
+      });
+      andConditions.push({ uuid: { in: matchedUuids } });
+    } else if (provinsi) {
+      const resolvedProvName = String(provinsi).trim();
+      if (resolvedProvName) {
+        andConditions.push({
+          OR: [
+            { provinsi: { equals: resolvedProvName, mode: "insensitive" } },
+            {
+              cabang: {
+                provinsi: { equals: resolvedProvName, mode: "insensitive" },
+              },
+            },
+            {
+              akun: {
+                registrasiList: {
+                  dpd: { contains: resolvedProvName, mode: "insensitive" },
+                },
+              },
+            },
+          ],
+        });
+      }
+    }
+
+    // Drill-down: filter berdasarkan bulan pendaftaran anggota (YYYY-MM)
+    if (bulan && /^\d{4}-\d{2}$/.test(bulan)) {
+      const [yearStr, monthStr] = bulan.split("-");
+      const year = Number(yearStr);
+      const month = Number(monthStr);
+      if (year >= 2000 && month >= 1 && month <= 12) {
+        const start = new Date(year, month - 1, 1, 0, 0, 0, 0);
+        const end = new Date(year, month, 1, 0, 0, 0, 0);
+        andConditions.push({ insert_at: { gte: start, lt: end } });
+      }
+    }
+
+    // Drill-down: filter berdasarkan Bidang Profesi (UUID atau "unmapped")
+    if (bidangProfesiUuid) {
+      if (bidangProfesiUuid === "unmapped") {
+        andConditions.push({
+          OR: [
+            { pekerjaanUuid: null },
+            { pekerjaanRef: { bidangProfesiUuid: null } },
+            {
+              pekerjaanRef: {
+                bidangProfesi: {
+                  OR: [
+                    { deleted_at: { not: null } },
+                    { statusPublikasi: "ARCHIVED" },
+                  ],
+                },
+              },
+            },
+          ],
+        });
+      } else if (uuidRegex.test(bidangProfesiUuid)) {
+        andConditions.push({
+          pekerjaanRef: { bidangProfesiUuid },
+        });
+      }
     }
 
     ////////////////////////////////////////////////////

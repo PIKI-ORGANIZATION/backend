@@ -26,6 +26,8 @@ export const createRegistrasiSchema = z
 
     buktiBayarUrl: z.string().optional(),
 
+    alamatKtp: z.string().optional(),
+
     alamatDomisili: z
       .string("Alamat domisili wajib diisi")
       .min(3, "Alamat domisili wajib diisi"),

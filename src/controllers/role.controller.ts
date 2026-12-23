@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import { prisma } from "../config/prisma";
 import type { Prisma } from "@prisma/client";
 
-// Shared include for permission relations
+// Shared include for permission relations + account count
 const withPermissions = {
   permissions: {
     include: {
@@ -16,15 +16,21 @@ const withPermissions = {
       },
     },
   },
+  _count: {
+    select: {
+      akuns: true,
+    },
+  },
 } satisfies Prisma.RoleInclude;
 
 type RoleWithPermissions = Prisma.RoleGetPayload<{ include: typeof withPermissions }>;
 
-/** Flatten PermissionRole join into a simple `permissions` array */
+/** Flatten PermissionRole join into a simple `permissions` array + `jumlahAkun` */
 function flattenPermissions(role: RoleWithPermissions) {
-  const { permissions: permRoles, ...rest } = role;
+  const { permissions: permRoles, _count, ...rest } = role;
   return {
     ...rest,
+    jumlahAkun: _count.akuns,
     permissions: permRoles.map((pr) => pr.permission),
   };
 }
@@ -106,10 +112,31 @@ export const getRoleByName = async (req: Request, res: Response) => {
 export const createRole = async (req: Request, res: Response) => {
   try {
     const { nama, deskripsi, permissionUuids } = req.body;
+    const normalizedName = String(nama || "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "_");
+
+    if (!normalizedName) {
+      return res.status(400).json({ message: "Nama role wajib diisi" });
+    }
+
+    const duplicate = await prisma.role.findUnique({
+      where: { namaRole: normalizedName },
+      select: { uuid: true },
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        message: `Role "${normalizedName}" sudah terdaftar.`,
+      });
+    }
 
     const role = await prisma.$transaction(async (tx) => {
       const newRole = await tx.role.create({
-        data: { namaRole: (nama as string).toUpperCase(), deskripsi },
+        data: {
+          namaRole: normalizedName,
+          deskripsi: deskripsi ? String(deskripsi).trim() : null,
+        },
       });
 
       if (Array.isArray(permissionUuids) && permissionUuids.length > 0) {
@@ -141,16 +168,67 @@ export const updateRole = async (req: Request, res: Response) => {
     const { nama, deskripsi, status, permissionUuids } = req.body;
 
     if (status && !["ACTIVE", "INACTIVE"].includes(status)) {
-      return res.status(400).json({ error: "Invalid status value" });
+      return res.status(400).json({ message: "Status role harus ACTIVE atau INACTIVE" });
     }
 
-    const role = await prisma.$transaction(async (tx) => {
-      const updateData: Record<string, unknown> = {};
-      if (nama) updateData.namaRole = (nama as string).toUpperCase();
-      if (deskripsi !== undefined) updateData.deskripsi = deskripsi;
-      if (status && status !== "") updateData.statusRole = status;
+    const existing = await prisma.role.findUnique({
+      where: { uuid },
+      include: { _count: { select: { akuns: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Role tidak ditemukan" });
+    }
 
-      await tx.role.update({ where: { uuid }, data: updateData });
+    const isSuperAdminRole = existing.namaRole === "SUPER_ADMIN";
+    if (isSuperAdminRole) {
+      if (status === "INACTIVE") {
+        return res.status(400).json({
+          message: "Role sistem SUPER_ADMIN tidak dapat dinonaktifkan.",
+        });
+      }
+      if (nama && String(nama).trim().toUpperCase().replace(/\s+/g, "_") !== "SUPER_ADMIN") {
+        return res.status(400).json({
+          message: "Nama role sistem SUPER_ADMIN tidak dapat diubah.",
+        });
+      }
+      if (Array.isArray(permissionUuids)) {
+        return res.status(400).json({
+          message: "Hak akses role sistem SUPER_ADMIN dikunci untuk keamanan sistem.",
+        });
+      }
+    }
+
+    if (status === "INACTIVE" && existing._count.akuns > 0) {
+      return res.status(409).json({
+        message: `Role "${existing.namaRole}" masih digunakan oleh ${existing._count.akuns} akun sehingga tidak dapat dinonaktifkan.`,
+      });
+    }
+
+    const updateData: Record<string, unknown> = {};
+    if (nama) {
+      const normalizedName = String(nama).trim().toUpperCase().replace(/\s+/g, "_");
+      if (normalizedName !== existing.namaRole) {
+        const dup = await prisma.role.findFirst({
+          where: { namaRole: normalizedName, uuid: { not: uuid } },
+          select: { uuid: true },
+        });
+        if (dup) {
+          return res.status(409).json({
+            message: `Nama role "${normalizedName}" sudah digunakan.`,
+          });
+        }
+        updateData.namaRole = normalizedName;
+      }
+    }
+    if (deskripsi !== undefined) {
+      updateData.deskripsi = deskripsi ? String(deskripsi).trim() : null;
+    }
+    if (status && status !== "") updateData.statusRole = status;
+
+    const role = await prisma.$transaction(async (tx) => {
+      if (Object.keys(updateData).length > 0) {
+        await tx.role.update({ where: { uuid }, data: updateData });
+      }
 
       // Sync permissions if provided (delete-and-recreate)
       if (Array.isArray(permissionUuids)) {
@@ -179,15 +257,33 @@ export const updateRole = async (req: Request, res: Response) => {
   }
 };
 
-// POST /roles/:uuid/delete (soft delete)
+// POST /roles/:uuid/delete (soft delete -> INACTIVE)
 export const deleteRole = async (req: Request, res: Response) => {
   try {
     const uuid = req.params.uuid as string;
+    const existing = await prisma.role.findUnique({
+      where: { uuid },
+      include: { _count: { select: { akuns: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Role tidak ditemukan" });
+    }
+    if (existing.namaRole === "SUPER_ADMIN") {
+      return res.status(400).json({
+        message: "Role sistem SUPER_ADMIN tidak dapat dinonaktifkan.",
+      });
+    }
+    if (existing._count.akuns > 0) {
+      return res.status(409).json({
+        message: `Role "${existing.namaRole}" masih digunakan oleh ${existing._count.akuns} akun sehingga tidak dapat dinonaktifkan.`,
+      });
+    }
+
     await prisma.role.update({
       where: { uuid },
       data: { statusRole: "INACTIVE" },
     });
-    res.json({ message: "Role deleted successfully" });
+    res.json({ message: "Role berhasil dinonaktifkan" });
   } catch (error) {
     res.status(500).json({ error: "Failed to delete role" });
   }

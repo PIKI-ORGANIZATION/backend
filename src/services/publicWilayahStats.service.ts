@@ -30,9 +30,15 @@ export interface PublicWilayahStatsResult {
   dpdList: PublicDpdStat[];
 }
 
+interface CachedWilayahStats {
+  data: PublicWilayahStatsResult;
+  anggotaUuidsByProv: Map<string, string[]>;
+  anggotaUuidsByReg: Map<string, string[]>;
+  expiresAt: number;
+}
+
 const CACHE_TTL_MS = 60 * 1000;
-let cachedResult: { data: PublicWilayahStatsResult; expiresAt: number } | null =
-  null;
+let cachedResult: CachedWilayahStats | null = null;
 
 function normalizeCode(raw?: string | null): string {
   if (!raw) return "";
@@ -101,11 +107,11 @@ function normalizeRegencyName(raw?: string | null): string {
     .trim();
 }
 
-export async function getPublicWilayahStats(
+async function computeWilayahStats(
   forceRefresh = false,
-): Promise<PublicWilayahStatsResult> {
+): Promise<CachedWilayahStats> {
   if (!forceRefresh && cachedResult && Date.now() < cachedResult.expiresAt) {
-    return cachedResult.data;
+    return cachedResult;
   }
 
   const [dpdRows, dpcRows, masterWilayahRows, anggotaRows] = await Promise.all([
@@ -128,6 +134,7 @@ export async function getPublicWilayahStats(
     }),
     prisma.anggota.findMany({
       select: {
+        uuid: true,
         provinsi: true,
         kotaDomisili: true,
         cabang: {
@@ -239,6 +246,8 @@ export async function getPublicWilayahStats(
   // 2. Agregasi seluruh Anggota menggunakan fallback chain 4 lapis
   const provCountMap = new Map<string, number>();
   const regCountMap = new Map<string, number>();
+  const anggotaUuidsByProv = new Map<string, string[]>();
+  const anggotaUuidsByReg = new Map<string, string[]>();
   let mappedAnggota = 0;
   let unmappedAnggota = 0;
 
@@ -352,8 +361,15 @@ export async function getPublicWilayahStats(
     if (provCode) {
       mappedAnggota += 1;
       provCountMap.set(provCode, (provCountMap.get(provCode) ?? 0) + 1);
+      const provUuids = anggotaUuidsByProv.get(provCode);
+      if (provUuids) provUuids.push(anggota.uuid);
+      else anggotaUuidsByProv.set(provCode, [anggota.uuid]);
+
       if (regCode) {
         regCountMap.set(regCode, (regCountMap.get(regCode) ?? 0) + 1);
+        const regUuids = anggotaUuidsByReg.get(regCode);
+        if (regUuids) regUuids.push(anggota.uuid);
+        else anggotaUuidsByReg.set(regCode, [anggota.uuid]);
       }
     } else {
       unmappedAnggota += 1;
@@ -417,8 +433,38 @@ export async function getPublicWilayahStats(
 
   cachedResult = {
     data: result,
+    anggotaUuidsByProv,
+    anggotaUuidsByReg,
     expiresAt: Date.now() + CACHE_TTL_MS,
   };
 
-  return result;
+  return cachedResult;
+}
+
+export async function getPublicWilayahStats(
+  forceRefresh = false,
+): Promise<PublicWilayahStatsResult> {
+  const computed = await computeWilayahStats(forceRefresh);
+  return computed.data;
+}
+
+/**
+ * Mengembalikan daftar UUID anggota yang terpetakan ke kodeProvinsi dan/atau kodeKabupaten
+ * menggunakan logika resolusi wilayah 4-lapis yang sama persis dengan statistik DPD/DPC.
+ */
+export async function getAnggotaUuidsByWilayah(filters: {
+  kodeProvinsi?: string;
+  kodeKabupaten?: string;
+}): Promise<string[]> {
+  const computed = await computeWilayahStats(false);
+  const provCode = normalizeCode(filters.kodeProvinsi);
+  const regCode = normalizeCode(filters.kodeKabupaten);
+
+  if (regCode) {
+    return computed.anggotaUuidsByReg.get(regCode) ?? [];
+  }
+  if (provCode) {
+    return computed.anggotaUuidsByProv.get(provCode) ?? [];
+  }
+  return [];
 }

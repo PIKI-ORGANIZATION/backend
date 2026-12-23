@@ -42,15 +42,18 @@ export type CreateNewsTagInput =
 export const updateNewsTagSchema = z.object({
   nama_tag: z
     .string()
-    .min(2)
-    .max(50)
-    .regex(/^[a-zA-Z0-9\s-]+$/)
+    .min(2, "Nama tag minimal 2 karakter")
+    .max(50, "Nama tag maksimal 50 karakter")
+    .regex(/^[a-zA-Z0-9\s-]+$/, "Nama tag tidak valid")
+    .transform((v) => v.trim())
     .optional(),
+
+  status_tag: z.enum(["ACTIVE", "INACTIVE"]).optional(),
 
   jumlah_penggunaan: z
     .number()
-    .int()
-    .min(0)
+    .int("Jumlah penggunaan harus integer")
+    .min(0, "Jumlah penggunaan tidak boleh negatif")
     .optional(),
 
   update_by: uuidSchema.optional(),
