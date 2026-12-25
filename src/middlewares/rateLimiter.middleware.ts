@@ -113,3 +113,30 @@ export const rateLimitForgotPassword = async (
     next();
   }
 };
+
+export const rateLimitRefresh = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const ip = req.ip ?? req.socket.remoteAddress ?? "unknown";
+  const key = `refresh:${ip}`;
+
+  try {
+    const count = await redisClient.incr(key);
+    if (count === 1) {
+      await redisClient.expire(key, 60);
+    }
+    if (count > 30) {
+      const ttl = await redisClient.ttl(key);
+      return res.status(429).json({
+        message: "Terlalu banyak permintaan pembaruan sesi. Coba beberapa saat lagi.",
+        retryAfterSeconds: ttl > 0 ? ttl : 60,
+      });
+    }
+    next();
+  } catch (err) {
+    console.error("Refresh rate limiter error:", err);
+    next();
+  }
+};

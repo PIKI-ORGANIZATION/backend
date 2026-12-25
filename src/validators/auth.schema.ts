@@ -1,10 +1,10 @@
 import { z } from "zod";
-import is from "zod/v4/locales/is.js";
 
 export const loginSchema = z.object({
   identifier: z.string().min(1, "Email atau username wajib diisi"),
-  password: z.string().min(8, "Password minimal 8 karakter"),
-  isFromAdmin: z.boolean().optional(), // Tambahkan field isFromAdmin sebagai string opsional
+  password: z.string().min(6, "Password minimal 6 karakter"),
+  isFromAdmin: z.boolean().optional(),
+  remember: z.boolean().optional(),
 });
 
 export type LoginInput = z.infer<typeof loginSchema>;

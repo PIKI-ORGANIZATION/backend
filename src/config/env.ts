@@ -28,6 +28,11 @@ const envSchema = z.object({
   REDIS_DB: z.string().optional(),
   CORS_ORIGIN: z.string().default('*'),
   JWT_SECRET: z.string().min(1, 'JWT_SECRET is required'),
+  JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
+  REFRESH_TOKEN_DAYS: z.coerce.number().int().min(1).default(7),
+  REFRESH_TOKEN_REMEMBER_DAYS: z.coerce.number().int().min(1).default(30),
+  COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+  COOKIE_DOMAIN: z.string().optional(),
 
   // Email Configuration (Resend & SMTP)
   RESEND_API_KEY: z.string().optional(),

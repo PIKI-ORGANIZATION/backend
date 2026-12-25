@@ -8,9 +8,30 @@ import { env } from './config/env';
 
 const app = express();
 
+const allowedOrigins = env.CORS_ORIGIN.split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const allowAllInDev =
+  allowedOrigins.includes('*') && env.NODE_ENV !== 'production';
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-app.use(cors({ origin: env.CORS_ORIGIN }));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (
+        allowAllInDev ||
+        allowedOrigins.includes(origin) ||
+        origin === env.FRONTEND_URL
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} tidak diizinkan oleh CORS`));
+    },
+    credentials: true,
+  }),
+);
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
 }));

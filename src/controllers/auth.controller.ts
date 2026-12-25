@@ -1,10 +1,23 @@
 import { Request, Response } from "express";
-import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
 import { prisma } from "../config/prisma.js";
 import redisClient from "../config/redis.js";
 import { sendVerificationEmail, sendResetPasswordEmail } from "../config/email.js";
+import {
+  AuthSessionError,
+  REFRESH_COOKIE_NAME,
+  blacklistAccessToken,
+  clearRefreshCookie,
+  extractBearerToken,
+  fetchAkunForSession,
+  getClientIp,
+  getCookieFromRequest,
+  issueSession,
+  revokeAllUserSessions,
+  revokeSingleSession,
+  rotateRefreshSession,
+} from "../services/authToken.service.js";
 
 
 const recordFailedLogin = async (key: string) => {
@@ -20,8 +33,8 @@ const resetLoginAttempts = async (key: string) => {
 };
 
 export const login = async (req: Request, res: Response) => {
-  const { identifier, password, isFromAdmin } = req.body;
-  const ip = req.ip ?? req.socket.remoteAddress ?? "unknown";
+  const { identifier, password, isFromAdmin, remember } = req.body;
+  const ip = getClientIp(req);
   const rateKey = `login:${ip}:${identifier}`;
 
   const akun = await prisma.akun.findFirst({
@@ -68,7 +81,15 @@ export const login = async (req: Request, res: Response) => {
     });
   }
 
-  // ── Gate 2: Belum di-approve DPC & DPP (jika memiliki data Anggota) ──
+  // ── Gate 2: Akun dinonaktifkan / ditangguhkan ──
+  if (akun.statusAkun !== "ACTIVE") {
+    return res.status(403).json({
+      message: "Akun Anda sedang nonaktif. Silakan hubungi administrator cabang.",
+      code: "ACCOUNT_INACTIVE",
+    });
+  }
+
+  // ── Gate 3: Belum di-approve DPC & DPP (jika memiliki data Anggota) ──
   const anggotaAny = akun.anggota as any;
   if (akun.anggota && (!anggotaAny.isApprovedByDPC || !anggotaAny.isApprovedByDPP)) {
     const dpc = anggotaAny.isApprovedByDPC ? "✓" : "Pending";
@@ -85,68 +106,68 @@ export const login = async (req: Request, res: Response) => {
 
   await resetLoginAttempts(rateKey);
 
-  const permissions = akun.roles.flatMap(ar =>
-    ar.role.permissions.map(rp => rp.permission.namaPermission)
-  );
+  // Perbarui metadata login terakhir (non-blocking bila gagal)
+  await prisma.akun
+    .update({
+      where: { uuid: akun.uuid },
+      data: { lastLogin: new Date(), ipLogin: ip },
+    })
+    .catch(() => null);
 
-  const uniquePermissions = [...new Set(permissions)];
+  const explicitIsFromAdmin =
+    typeof isFromAdmin === "boolean"
+      ? isFromAdmin
+      : isFromAdmin === "true"
+        ? true
+        : undefined;
 
-  // Cabang langsung di Akun (admin DPD/DPC) diprioritaskan, fallback ke cabang Anggota.
-  // tingkat/dpdId/dpcId hanya dari tautan Akun, agar anggota biasa tidak mewarisi akses DPD/DPC.
-  const cabang = akun.cabang ?? akun.anggota?.cabang ?? null;
-  const dpdId = akun.cabang?.dpdId ?? null;
-  const dpcId = akun.cabang?.dpcId ?? null;
-  const cabangScope = {
-    cabangId: cabang?.uuid ?? null,
-    cabang: cabang?.namaCabang ?? null,
-    isCabang: cabang?.isCabang ?? null,
-    tingkat: dpdId ? "DPD" : dpcId ? "DPC" : null,
-    dpdId,
-    dpcId,
-  };
-
-  let payload = {};
-
-  if (isFromAdmin || isFromAdmin === "true") {
-    payload = {
-      sub: akun.uuid,
-      email: akun.email,
-      username: akun.username,
-      roles: akun.roles.map(r => r.role.namaRole),
-      permissions: uniquePermissions,
-      ...cabangScope,
-      isApprovedByDPC: anggotaAny?.isApprovedByDPC ?? false,
-      isApprovedByDPP: anggotaAny?.isApprovedByDPP ?? false,
-      isFromAdmin: true,
-    };
-  } else {
-
-    payload = {
-      sub: akun.uuid,
-      email: akun.email,
-      username: akun.username,
-      roles: akun.roles.map(r => r.role.namaRole),
-      permissions: uniquePermissions,
-      ...cabangScope,
-      isApprovedByDPC: anggotaAny?.isApprovedByDPC ?? false,
-      isApprovedByDPP: anggotaAny?.isApprovedByDPP ?? false,
-      isFromAdmin: false,
-    };
-  }
-
-  const tokenPayload = {
-    ...payload,
-  };
-
-  const token = jwt.sign(tokenPayload, process.env.JWT_SECRET!, {
-    algorithm: "HS256",
-    expiresIn: process.env.JWT_EXPIRES_IN || "1h",
-  } as any);
+  const session = await issueSession({
+    akun,
+    rememberMe: Boolean(remember),
+    req,
+    res,
+    isFromAdmin: explicitIsFromAdmin,
+  });
 
   return res.json({
     tokenType: "Bearer",
-    accessToken: token,
+    accessToken: session.accessToken,
+    expiresAt: session.expiresAt,
+    expiresIn: session.expiresInSeconds,
   });
+};
+
+// Refresh Session (rotasi HttpOnly refresh token -> accessToken 15m baru)
+export const refresh = async (req: Request, res: Response) => {
+  try {
+    const rawRefreshToken = getCookieFromRequest(req, REFRESH_COOKIE_NAME);
+    if (!rawRefreshToken) {
+      clearRefreshCookie(res);
+      return res.status(401).json({
+        message: "Sesi tidak ditemukan. Silakan masuk kembali.",
+        code: "REFRESH_MISSING",
+      });
+    }
+
+    const session = await rotateRefreshSession(rawRefreshToken, req, res);
+    return res.json({
+      tokenType: "Bearer",
+      accessToken: session.accessToken,
+      expiresAt: session.expiresAt,
+      expiresIn: session.expiresInSeconds,
+    });
+  } catch (error: unknown) {
+    if (error instanceof AuthSessionError) {
+      return res.status(error.status).json({
+        message: error.message,
+        code: error.code,
+      });
+    }
+    console.error("Refresh session error:", error);
+    return res.status(500).json({
+      message: "Gagal memperbarui sesi login.",
+    });
+  }
 };
 
 export const register = async (req: Request, res: Response) => {
@@ -409,6 +430,9 @@ export const resetPassword = async (req: Request, res: Response) => {
       },
     });
 
+    // Cabut seluruh sesi aktif di semua perangkat setelah reset password
+    await revokeAllUserSessions(akun.uuid);
+
     return res.status(200).json({
       message: "Password berhasil diperbarui! Silakan login dengan password baru Anda.",
     });
@@ -469,36 +493,49 @@ export const resendVerification = async (req: Request, res: Response) => {
   }
 };
 
-// Logout
+// Logout (cabut refresh token di DB, hapus cookie HttpOnly, & blacklist accessToken di Redis)
 export const logout = async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith("Bearer ")) {
+    const rawRefreshToken = getCookieFromRequest(req, REFRESH_COOKIE_NAME);
+    const bearerToken = extractBearerToken(req);
+
+    await Promise.all([
+      revokeSingleSession(rawRefreshToken),
+      blacklistAccessToken(bearerToken),
+    ]);
+
+    clearRefreshCookie(res);
+    return res.json({ message: "Logout berhasil" });
+  } catch (error: any) {
+    console.error("Logout error:", error);
+    clearRefreshCookie(res);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+};
+
+// Logout dari semua perangkat (naikkan tokenVersion + cabut seluruh refresh token)
+export const logoutAll = async (req: Request, res: Response) => {
+  try {
+    const user = req.user;
+    if (!user?.sub) {
       return res.status(401).json({ message: "Unauthorized" });
     }
 
-    const token = authHeader.split(" ")[1];
+    const bearerToken = extractBearerToken(req);
+    await Promise.all([
+      revokeAllUserSessions(user.sub),
+      blacklistAccessToken(bearerToken),
+    ]);
 
-    // Decode jwt token
-    const decoded: any = jwt.decode(token);
-
-    if (!decoded?.exp) {
-      return res.status(401).json({ message: "Invalid token" });
-    }
-
-    const now = Math.floor(Date.now() / 1000);
-    const ttl = decoded.exp - now;
-
-    if (ttl > 0) {
-      await redisClient.set(`blacklist:${token}`, "true", {
-        EX: ttl,
-      });
-    }
-
-    return res.json({ message: "Logout berhasil" });
-
+    clearRefreshCookie(res);
+    return res.json({
+      message: "Berhasil keluar dari semua perangkat.",
+    });
   } catch (error: any) {
-    console.error("Logout error:", error);
+    console.error("Logout all error:", error);
+    clearRefreshCookie(res);
     return res.status(500).json({
       message: "Internal server error",
     });
@@ -687,6 +724,32 @@ export const changePassword = async (req: Request, res: Response) => {
       data: { password: hashedPassword },
     });
 
+    // Cabut seluruh sesi lama di semua perangkat + blacklist accessToken lama
+    const oldBearerToken = extractBearerToken(req);
+    await Promise.all([
+      revokeAllUserSessions(akun.uuid),
+      blacklistAccessToken(oldBearerToken),
+    ]);
+
+    // Terbitkan sesi baru untuk perangkat saat ini agar pengguna tetap masuk dengan aman
+    const freshAkun = await fetchAkunForSession(akun.uuid);
+    if (freshAkun && freshAkun.statusAkun === "ACTIVE") {
+      const session = await issueSession({
+        akun: freshAkun,
+        rememberMe: false,
+        req,
+        res,
+      });
+
+      return res.status(200).json({
+        message: "Password berhasil diubah",
+        accessToken: session.accessToken,
+        expiresAt: session.expiresAt,
+        expiresIn: session.expiresInSeconds,
+      });
+    }
+
+    clearRefreshCookie(res);
     return res.status(200).json({ message: "Password berhasil diubah" });
   } catch (error: any) {
     console.error("Change Password error:", error);

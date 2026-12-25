@@ -1,9 +1,13 @@
 import { Request, Response, NextFunction } from "express";
 import jwt, { JwtPayload } from "jsonwebtoken";
-import redisClient from "../config/redis";
+import { env } from "../config/env";
+import {
+  getAccountSessionState,
+  isAccessTokenBlacklisted,
+} from "../services/authToken.service";
 
 export interface JwtUser extends JwtPayload {
-  sub: string; // UUID sekarang
+  sub: string; // UUID Akun
   email: string;
   username: string;
   roles: string[];
@@ -18,6 +22,7 @@ export interface JwtUser extends JwtPayload {
   isApprovedByDPC?: boolean;
   isApprovedByDPP?: boolean;
   isFromAdmin?: boolean;
+  tv?: number; // tokenVersion untuk pencabutan sesi global instan
 }
 
 declare global {
@@ -31,7 +36,7 @@ declare global {
 export const authenticate = async (
   req: Request,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
 ) => {
   const authHeader = req.headers.authorization;
 
@@ -39,10 +44,12 @@ export const authenticate = async (
     return res.status(401).json({ message: "Unauthorized" });
   }
 
-  const token = authHeader.split(" ")[1];
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return res.status(401).json({ message: "Unauthorized" });
+  }
 
-  const isBlacklisted = await redisClient.get(`blacklist:${token}`);
-
+  const isBlacklisted = await isAccessTokenBlacklisted(token);
   if (isBlacklisted) {
     return res.status(401).json({
       message: "Token sudah logout",
@@ -50,21 +57,28 @@ export const authenticate = async (
   }
 
   try {
-    if (!process.env.JWT_SECRET) {
-      throw new Error("JWT_SECRET not defined");
+    const decoded = jwt.verify(token, env.JWT_SECRET) as JwtUser;
+
+    // Verifikasi statusAkun & tokenVersion (via Redis cache -> fallback DB)
+    if (decoded.sub) {
+      const state = await getAccountSessionState(decoded.sub);
+      if (!state || state.statusAkun !== "ACTIVE") {
+        return res.status(401).json({
+          message: "Akun tidak aktif. Silakan hubungi administrator.",
+        });
+      }
+      if (typeof decoded.tv === "number" && decoded.tv !== state.tokenVersion) {
+        return res.status(401).json({
+          message: "Sesi Anda telah dicabut. Silakan masuk kembali.",
+        });
+      }
     }
-
-    const decoded = jwt.verify(
-      token,
-      process.env.JWT_SECRET
-    ) as JwtUser;
-
 
     req.user = decoded;
     next();
-
-  } catch (error: any) {
-    if (error.name === "TokenExpiredError") {
+  } catch (error: unknown) {
+    const err = error as { name?: string };
+    if (err?.name === "TokenExpiredError") {
       return res.status(401).json({ message: "Token expired" });
     }
 

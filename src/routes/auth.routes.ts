@@ -1,23 +1,63 @@
-import { Router } from 'express';
-import { login, register, logout, verifyEmail, resendVerification, forgotPassword, resetPassword, getMe, updateProfile, changePassword } from '../controllers/auth.controller.js';
-import { cache } from '../middlewares/cache.middleware';
-import { errorHandler } from '../middlewares/error.middleware';
-import { validate } from '../middlewares/validate.middleware';
-import { loginSchema, registerSchema, verifyEmailSchema, resendEmailSchema, forgotPasswordSchema, resetPasswordSchema } from '../validators/auth.schema.js';
-import { rateLimitLogin, rateLimitResendEmail, rateLimitForgotPassword } from '../middlewares/rateLimiter.middleware';
-import { authenticate } from '../middlewares/auth.middleware.js';
+import { Router } from "express";
+import {
+  changePassword,
+  forgotPassword,
+  getMe,
+  login,
+  logout,
+  logoutAll,
+  refresh,
+  register,
+  resendVerification,
+  resetPassword,
+  updateProfile,
+  verifyEmail,
+} from "../controllers/auth.controller.js";
+import { authenticate } from "../middlewares/auth.middleware.js";
+import {
+  rateLimitForgotPassword,
+  rateLimitLogin,
+  rateLimitRefresh,
+  rateLimitResendEmail,
+} from "../middlewares/rateLimiter.middleware";
+import { validate } from "../middlewares/validate.middleware";
+import {
+  forgotPasswordSchema,
+  loginSchema,
+  registerSchema,
+  resendEmailSchema,
+  resetPasswordSchema,
+  verifyEmailSchema,
+} from "../validators/auth.schema.js";
 
 const router = Router();
 
 router.post("/login", rateLimitLogin, validate(loginSchema), login);
+router.post("/refresh", rateLimitRefresh, refresh);
 router.post("/register", validate(registerSchema), register);
 router.post("/verify-email", validate(verifyEmailSchema), verifyEmail);
-router.post("/resend-verification", rateLimitResendEmail, validate(resendEmailSchema), resendVerification);
-router.post("/forgot-password", rateLimitForgotPassword, validate(forgotPasswordSchema), forgotPassword);
-router.post("/reset-password", validate(resetPasswordSchema), resetPassword);
-router.post("/logout", authenticate, logout);
+router.post(
+  "/resend-verification",
+  rateLimitResendEmail,
+  validate(resendEmailSchema),
+  resendVerification,
+);
+router.post(
+  "/forgot-password",
+  rateLimitForgotPassword,
+  validate(forgotPasswordSchema),
+  forgotPassword,
+);
+router.post(
+  "/reset-password",
+  validate(resetPasswordSchema),
+  resetPassword,
+);
+// Logout boleh dipanggil meski accessToken sudah expired agar cookie refresh tetap dicabut
+router.post("/logout", logout);
+router.post("/logout-all", authenticate, logoutAll);
 router.get("/me", authenticate, getMe);
-router.post("/profile", authenticate, updateProfile); // New self-update endpoint
+router.post("/profile", authenticate, updateProfile);
 router.post("/change-password", authenticate, changePassword);
 
 export default router;

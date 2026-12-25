@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { prisma } from "../config/prisma";
 import bcrypt from "bcrypt";
 import { ApiResponse } from "../utils/apiResponse";
+import { revokeAllUserSessions } from "../services/authToken.service";
 
 ////////////////////////////////////////////////////
 // GET ALL AKUN
@@ -328,6 +329,17 @@ export const getAkunByIdentifier = async (
         return result;
       });
   
+      // Cabut seluruh sesi aktif bila status, password, role, atau cabang diubah oleh admin
+      const shouldRevokeSessions =
+        Boolean(hashedPassword) ||
+        (statusAkun !== undefined && statusAkun !== "ACTIVE") ||
+        Array.isArray(roleUuids) ||
+        cabangUuid !== undefined;
+
+      if (shouldRevokeSessions) {
+        await revokeAllUserSessions(uuid);
+      }
+
       const { password: _, ...safeAkun } = updated;
 
     res.json(safeAkun);
@@ -349,6 +361,8 @@ export const deleteAkun = async (req: Request, res: Response) => {
       where: { uuid },
       data: { statusAkun: "INACTIVE" },
     });
+
+    await revokeAllUserSessions(uuid);
 
     res.json({ message: "Akun dinonaktifkan" });
   } catch {
