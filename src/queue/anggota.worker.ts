@@ -4,6 +4,15 @@ import { prisma } from "../config/prisma";
 import ExcelJS from "exceljs";
 import path from "path";
 import fs from "fs";
+import {
+  ActivationMode,
+  createMemberFromCms,
+} from "../services/memberOnboarding.service";
+import {
+  CredentialExportRow,
+  ValidatedImportRow,
+  writeCredentialsXlsx,
+} from "../services/memberImport.service";
 
 const EXPORTS_DIR = path.resolve(process.cwd(), "uploads", "exports");
 if (!fs.existsSync(EXPORTS_DIR)) fs.mkdirSync(EXPORTS_DIR, { recursive: true });
@@ -273,6 +282,176 @@ new Worker(
 
       await job.updateProgress(100);
       return { success: successCount, errors, total };
+    }
+
+    // ============================================================
+    // IMPORT V2: Transactional Onboarding (Registrasi + Anggota + Akun)
+    // ============================================================
+    if (job.name === "IMPORT_MEMBERS_V2") {
+      const {
+        batchId,
+        rows,
+        skippedInvalidCount,
+        activationMode,
+        sendEmail,
+        actorUuid,
+        actorNama,
+      } = job.data as {
+        batchId: string;
+        rows: ValidatedImportRow[];
+        skippedInvalidCount: number;
+        activationMode: ActivationMode;
+        sendEmail: boolean;
+        actorUuid: string | null;
+        actorNama: string | null;
+      };
+
+      const total = rows.length;
+      let successCount = 0;
+      let failedCount = 0;
+      const runtimeErrors: Array<{
+        rowNumber: number;
+        email: string;
+        namaLengkap: string;
+        message: string;
+      }> = [];
+      const credentials: CredentialExportRow[] = [];
+
+      await job.updateProgress({
+        processed: 0,
+        total,
+        percent: 2,
+        successCount: 0,
+        failedCount: 0,
+      });
+
+      try {
+        for (let i = 0; i < total; i++) {
+          const row = rows[i];
+          try {
+            const created = await createMemberFromCms({
+              namaLengkap: row.namaLengkap,
+              tanggalLahir: row.normalizedTanggalLahir || row.tanggalLahir,
+              email: row.email,
+              noWa: row.normalizedNoWa || row.noWa,
+              alamatKtp: row.alamatKtp || row.alamatDomisili,
+              alamatDomisili: row.alamatDomisili,
+              kotaDomisili: row.kotaDomisili || row.resolvedDpc,
+              tingkatPendidikan: row.normalizedPendidikan || row.tingkatPendidikan,
+              bidangProfesi: row.bidangProfesi || null,
+              pekerjaan: row.pekerjaan || null,
+              motivasiBergabung: row.motivasiBergabung || null,
+              dpc: row.resolvedDpc || row.dpc,
+              dpd: row.resolvedDpd || null,
+              kode_provinsi: row.resolvedKodeProvinsi || null,
+              kode_kabupaten: row.resolvedKodeKabupaten || null,
+              cabangUuid: row.resolvedCabangUuid || null,
+              customNoKta: row.customNoKta || null,
+              source: "CMS_BULK_IMPORT",
+              activationMode,
+              importBatchId: batchId,
+              actorUuid,
+              actorNama,
+              sendEmail,
+            });
+
+            successCount++;
+            if (created.username && created.plainPassword && created.noKta) {
+              credentials.push({
+                namaLengkap: created.namaLengkap,
+                email: created.email,
+                noKta: created.noKta,
+                username: created.username,
+                password: created.plainPassword,
+                dpc: created.dpc || "-",
+                dpd: created.dpd || "-",
+              });
+            }
+          } catch (rowErr: any) {
+            failedCount++;
+            runtimeErrors.push({
+              rowNumber: row.rowNumber,
+              email: row.email,
+              namaLengkap: row.namaLengkap,
+              message: rowErr?.message || "Gagal menyimpan baris anggota",
+            });
+          }
+
+          if ((i + 1) % 3 === 0 || i === total - 1) {
+            const processed = i + 1;
+            const percent = Math.min(95, Math.round((processed / Math.max(total, 1)) * 93) + 2);
+            await job.updateProgress({
+              processed,
+              total,
+              percent,
+              successCount,
+              failedCount,
+            });
+            await prisma.importBatch.update({
+              where: { id: batchId },
+              data: {
+                successCount,
+                failedCount: failedCount + skippedInvalidCount,
+              },
+            }).catch(() => {});
+          }
+        }
+
+        let credentialsFile: string | null = null;
+        if (credentials.length > 0) {
+          credentialsFile = await writeCredentialsXlsx(batchId, credentials);
+        }
+
+        await prisma.importBatch.update({
+          where: { id: batchId },
+          data: {
+            status: "COMPLETED",
+            successCount,
+            failedCount: failedCount + skippedInvalidCount,
+            skippedCount: skippedInvalidCount,
+            errorSummary: runtimeErrors.length > 0 ? runtimeErrors : undefined,
+            credentialsFile,
+            completedAt: new Date(),
+          },
+        });
+
+        await job.updateProgress({
+          processed: total,
+          total,
+          percent: 100,
+          successCount,
+          failedCount,
+        });
+
+        return {
+          batchId,
+          total,
+          successCount,
+          failedCount,
+          skippedInvalidCount,
+          hasCredentialsFile: Boolean(credentialsFile),
+        };
+      } catch (fatalErr: any) {
+        await prisma.importBatch.update({
+          where: { id: batchId },
+          data: {
+            status: "FAILED",
+            successCount,
+            failedCount: failedCount + skippedInvalidCount,
+            errorSummary: [
+              ...runtimeErrors,
+              {
+                rowNumber: 0,
+                email: "-",
+                namaLengkap: "System",
+                message: fatalErr?.message || "Import gagal diproses",
+              },
+            ],
+            completedAt: new Date(),
+          },
+        });
+        throw fatalErr;
+      }
     }
   },
 

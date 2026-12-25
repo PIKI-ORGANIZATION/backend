@@ -1,9 +1,21 @@
 import { Request, Response } from "express";
-import { anggotaQueue } from "../queue/anggota.queue";
-import { Queue } from "bullmq";
-import ExcelJS from "exceljs";
 import path from "path";
 import fs from "fs";
+import { anggotaQueue } from "../queue/anggota.queue";
+import { prisma } from "../config/prisma";
+import {
+  IMPORTS_DIR,
+  buildErrorReportXlsx,
+  buildTemplateCsv,
+  buildTemplateXlsx,
+  deleteImportPreview,
+  getImportPreview,
+  validateImportFile,
+} from "../services/memberImport.service";
+import {
+  ActivationMode,
+  createMemberFromCms,
+} from "../services/memberOnboarding.service";
 
 const EXPORTS_DIR = path.resolve(process.cwd(), "uploads", "exports");
 
@@ -13,15 +25,27 @@ const EXPORTS_DIR = path.resolve(process.cwd(), "uploads", "exports");
 export const exportAnggotas = async (req: Request, res: Response) => {
   try {
     const {
-      search, approvalStatus,
-      pekerjaanUuid, pendidikanUuid, bidangStudiUuid, bidangMinatUuid,
-      cabangUuid, angkatanFrom, angkatanTo,
+      search,
+      approvalStatus,
+      pekerjaanUuid,
+      pendidikanUuid,
+      bidangStudiUuid,
+      bidangMinatUuid,
+      cabangUuid,
+      angkatanFrom,
+      angkatanTo,
     } = req.query;
 
     const job = await anggotaQueue.add("EXPORT_ANGGOTAS", {
-      search, approvalStatus,
-      pekerjaanUuid, pendidikanUuid, bidangStudiUuid, bidangMinatUuid,
-      cabangUuid, angkatanFrom, angkatanTo,
+      search,
+      approvalStatus,
+      pekerjaanUuid,
+      pendidikanUuid,
+      bidangStudiUuid,
+      bidangMinatUuid,
+      cabangUuid,
+      angkatanFrom,
+      angkatanTo,
       scope: req.scope,
     });
 
@@ -66,7 +90,6 @@ export const downloadExport = async (req: Request, res: Response) => {
   try {
     const { filename } = req.params as { filename: string };
 
-    // Security: only allow filenames matching our pattern
     if (!/^anggota-export-\d+\.xlsx$/.test(filename)) {
       res.status(400).json({ error: "Invalid filename" });
       return;
@@ -78,287 +101,510 @@ export const downloadExport = async (req: Request, res: Response) => {
       return;
     }
 
-    res.download(filepath, `Anggota_Data_${new Date().toISOString().slice(0, 10)}.xlsx`, (err) => {
-      // Clean up after download
-      if (!err) {
-        setTimeout(() => {
-          try { fs.unlinkSync(filepath); } catch {}
-        }, 60000); // delete after 1 minute
-      }
-    });
+    res.download(
+      filepath,
+      `Anggota_Data_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      (err) => {
+        if (!err) {
+          setTimeout(() => {
+            try {
+              fs.unlinkSync(filepath);
+            } catch {}
+          }, 60000);
+        }
+      },
+    );
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 };
 
 ////////////////////////////////////////////////////
-// EXPORT: Download template
+// IMPORT TEMPLATE: Download dynamic .xlsx or .csv
 ////////////////////////////////////////////////////
-export const downloadTemplate = async (_req: Request, res: Response) => {
+export const downloadTemplate = async (req: Request, res: Response) => {
   try {
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = "DPP Admin";
+    const format = String(req.query.format || "xlsx").toLowerCase();
 
-    const ws = workbook.addWorksheet("Template Import Anggota");
+    if (format === "csv") {
+      const csvContent = await buildTemplateCsv();
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        "attachment; filename=Template_Import_Anggota_PIKI.csv",
+      );
+      res.send(csvContent);
+      return;
+    }
 
-    ws.columns = [
-      { header: "Nama Lengkap *", key: "namaLengkap", width: 25 },
-      { header: "Nama Panggil", key: "namaPanggil", width: 18 },
-      { header: "Tempat Lahir", key: "tempatLahir", width: 18 },
-      { header: "Tanggal Lahir (YYYY-MM-DD)", key: "tanggalLahir", width: 25 },
-      { header: "Alamat", key: "alamat", width: 35 },
-      { header: "Angkatan (Tahun)", key: "angkatan", width: 16 },
-      { header: "Pendidikan", key: "pendidikan", width: 20 },
-      { header: "Pekerjaan", key: "pekerjaan", width: 20 },
-      { header: "Bidang Studi", key: "bidangStudi", width: 20 },
-      { header: "Bidang Minat", key: "bidangMinat", width: 20 },
-      { header: "Provinsi", key: "provinsi", width: 18 },
-      { header: "Kota Domisili", key: "kotaDomisili", width: 18 },
-      { header: "Cabang", key: "cabang", width: 20 },
-      { header: "No WA", key: "noWa", width: 16 },
-      { header: "Instagram", key: "instagram", width: 18 },
-      { header: "Facebook", key: "facebook", width: 18 },
-      { header: "Status (MEMBER/NON_MEMBER)", key: "statusKeanggotaan", width: 26 },
-    ];
-
-    // Style header
-    ws.getRow(1).eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E79" } };
-      cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
-    });
-
-    // Example row
-    ws.addRow({
-      namaLengkap: "John Doe",
-      namaPanggil: "John",
-      tempatLahir: "Jakarta",
-      tanggalLahir: "1990-05-15",
-      alamat: "Jl. Sudirman No. 1, Jakarta Pusat",
-      angkatan: "2010",
-      pendidikan: "S1",
-      pekerjaan: "Karyawan Swasta",
-      bidangStudi: "Teknik Informatika",
-      bidangMinat: "Artificial Intelligence",
-      provinsi: "DKI Jakarta",
-      kotaDomisili: "Jakarta Pusat",
-      cabang: "DPC Jakarta",
-      noWa: "081234567890",
-      instagram: "@johndoe",
-      facebook: "John Doe",
-      statusKeanggotaan: "MEMBER",
-    });
-
-    // Style example row
-    ws.getRow(2).eachCell((cell) => {
-      cell.font = { italic: true, color: { argb: "FF808080" } };
-    });
-
-    // Instructions sheet
-    const infoWs = workbook.addWorksheet("Petunjuk");
-    infoWs.getColumn(1).width = 60;
-    const instructions = [
-      "PETUNJUK PENGISIAN TEMPLATE IMPORT ANGGOTA",
-      "",
-      "1. Kolom yang bertanda * wajib diisi",
-      "2. Nama Lengkap minimal 3 karakter",
-      "3. Tanggal Lahir format: YYYY-MM-DD (contoh: 1990-05-15)",
-      "4. Angkatan berupa tahun 4 digit (contoh: 2010)",
-      "5. Pendidikan, Pekerjaan, Bidang Studi, Bidang Minat: isi dengan nama (otomatis dibuat jika belum ada di master data)",
-      "6. Cabang: isi dengan nama cabang yang sudah terdaftar",
-      "7. Status Keanggotaan: MEMBER atau NON_MEMBER",
-      "8. Hapus baris contoh (baris 2 warna abu-abu) sebelum mengupload",
-      "",
-      "Catatan: Data yang sudah ada tidak akan ditimpa, setiap baris akan dibuat sebagai data Anggota baru.",
-    ];
-    instructions.forEach((text, i) => {
-      const cell = infoWs.getCell(`A${i + 1}`);
-      cell.value = text;
-      if (i === 0) cell.font = { bold: true, size: 14 };
-    });
-
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", "attachment; filename=Template_Import_Anggota.xlsx");
+    const workbook = await buildTemplateXlsx();
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      "attachment; filename=Template_Import_Anggota_PIKI.xlsx",
+    );
     await workbook.xlsx.write(res);
     res.end();
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Gagal membuat template import.",
+    });
   }
 };
 
 ////////////////////////////////////////////////////
-// IMPORT: Parse headers from file
+// IMPORT V2: Dry-Run Validation (No DB Write)
 ////////////////////////////////////////////////////
-export const parseHeaders = async (req: Request, res: Response) => {
+export const validateImport = async (req: Request, res: Response) => {
   try {
     if (!req.file) {
-      res.status(400).json({ error: "File tidak ditemukan" });
-      return;
-    }
-
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(req.file.buffer as any);
-
-    const ws = workbook.getWorksheet(1);
-    if (!ws) {
-      res.status(400).json({ error: "Worksheet tidak ditemukan" });
-      return;
-    }
-
-    const headerRow = ws.getRow(1);
-    const headers: string[] = [];
-    headerRow.eachCell((cell, colNumber) => {
-      headers[colNumber] = String(cell.value || "")
-        .replace(/\s*\*\s*$/, "") // remove trailing *
-        .replace(/\s*\(.*?\)\s*$/, "") // remove parenthetical hints
-        .trim();
-    });
-
-    res.json({ headers });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-};
-
-////////////////////////////////////////////////////
-// IMPORT: Parse preview (no saving yet)
-////////////////////////////////////////////////////
-export const previewImport = async (req: Request, res: Response) => {
-  try {
-    if (!req.file) {
-      res.status(400).json({ error: "File tidak ditemukan" });
-      return;
-    }
-
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(req.file.buffer as any);
-
-    const ws = workbook.getWorksheet(1);
-    if (!ws) {
-      res.status(400).json({ error: "Worksheet tidak ditemukan" });
-      return;
-    }
-
-    const headerRow = ws.getRow(1);
-    const headers: string[] = [];
-    headerRow.eachCell((cell, colNumber) => {
-      headers[colNumber] = String(cell.value || "")
-        .replace(/\s*\*\s*$/, "") // remove trailing *
-        .replace(/\s*\(.*?\)\s*$/, "") // remove parenthetical hints
-        .trim();
-    });
-
-    let columnMapping: Record<number, string> = {};
-    if (req.body.mapping) {
-      try {
-        const parsedMapping = JSON.parse(req.body.mapping);
-        // req.body.mapping gives { "1": "namaLengkap" }
-        for (const [colIndex, field] of Object.entries(parsedMapping)) {
-          columnMapping[Number(colIndex)] = field as string;
-        }
-      } catch (e) {
-        res.status(400).json({ error: "Format mapping tidak valid" });
-        return;
-      }
-    } else {
-      // Fallback to auto mapping
-      const headerMap: Record<string, string> = {
-        "Nama Lengkap": "namaLengkap",
-        "Nama Panggil": "namaPanggil",
-        "Tempat Lahir": "tempatLahir",
-        "Tanggal Lahir": "tanggalLahir",
-        "Alamat": "alamat",
-        "Angkatan": "angkatan",
-        "Pendidikan": "pendidikan",
-        "Pekerjaan": "pekerjaan",
-        "Bidang Studi": "bidangStudi",
-        "Bidang Minat": "bidangMinat",
-        "Provinsi": "provinsi",
-        "Kota Domisili": "kotaDomisili",
-        "Cabang": "cabang",
-        "No WA": "noWa",
-        "Instagram": "instagram",
-        "Facebook": "facebook",
-        "Status": "statusKeanggotaan",
-      };
-
-      headers.forEach((h, colNum) => {
-        const key = headerMap[h];
-        if (key) columnMapping[colNum] = key;
+      res.status(400).json({
+        success: false,
+        message: "Berkas Excel (.xlsx) atau CSV (.csv) wajib diunggah.",
       });
-    }
-
-    const rows: any[] = [];
-    const warnings: { row: number; field: string; message: string }[] = [];
-
-    ws.eachRow((row, rowNumber) => {
-      if (rowNumber === 1) return; // skip header
-
-      const rowData: any = {};
-      row.eachCell((cell, colNumber) => {
-        const fieldKey = columnMapping[colNumber];
-        if (fieldKey) {
-          let val = cell.value;
-          // Handle Excel date objects
-          if (val instanceof Date) {
-            val = val.toISOString().slice(0, 10);
-          }
-          // Handle rich text
-          if (typeof val === "object" && val !== null && "richText" in val) {
-            val = (val as any).richText.map((r: any) => r.text).join("");
-          }
-          rowData[fieldKey] = val ? String(val).trim() : "";
-        }
-      });
-
-      // Skip completely empty rows
-      if (Object.values(rowData).every((v) => !v)) return;
-
-      // Validate
-      if (!rowData.namaLengkap || rowData.namaLengkap.length < 3) {
-        warnings.push({ row: rowNumber, field: "Nama Lengkap", message: "Wajib diisi (minimal 3 karakter)" });
-      }
-      if (rowData.angkatan && !/^\d{4}$/.test(rowData.angkatan)) {
-        warnings.push({ row: rowNumber, field: "Angkatan", message: "Harus berupa tahun 4 digit" });
-      }
-      if (rowData.tanggalLahir && isNaN(Date.parse(rowData.tanggalLahir))) {
-        warnings.push({ row: rowNumber, field: "Tanggal Lahir", message: "Format tanggal tidak valid" });
-      }
-
-      rows.push({ ...rowData, _rowNum: rowNumber });
-    });
-
-    res.json({
-      total: rows.length,
-      rows,
-      warnings,
-      columns: Object.values(columnMapping),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-};
-
-////////////////////////////////////////////////////
-// IMPORT: Confirm & enqueue
-////////////////////////////////////////////////////
-export const confirmImport = async (req: Request, res: Response) => {
-  try {
-    const { rows } = req.body;
-
-    if (!rows || !Array.isArray(rows) || rows.length === 0) {
-      res.status(400).json({ error: "Tidak ada data untuk diimport" });
       return;
     }
 
-    const job = await anggotaQueue.add("IMPORT_ANGGOTAS", {
-      rows,
+    const preview = await validateImportFile({
+      buffer: req.file.buffer,
+      originalName: req.file.originalname,
+      actorUuid: req.user?.sub || null,
       scope: req.scope,
     });
 
-    res.json({ jobId: job.id, message: "Import job queued", total: rows.length });
+    res.json({
+      success: true,
+      data: preview,
+    });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(400).json({
+      success: false,
+      message: err?.message || "Gagal memvalidasi berkas import.",
+    });
+  }
+};
+
+////////////////////////////////////////////////////
+// IMPORT V2: Download Error-Only Report (.xlsx)
+////////////////////////////////////////////////////
+export const downloadImportErrorReport = async (req: Request, res: Response) => {
+  try {
+    const { previewToken } = req.params as { previewToken: string };
+    const payload = await getImportPreview(previewToken);
+    if (!payload) {
+      res.status(404).json({
+        success: false,
+        message:
+          "Sesi pratinjau import tidak ditemukan atau sudah kedaluwarsa. Silakan unggah ulang berkas.",
+      });
+      return;
+    }
+
+    const errorRows = payload.rows.filter((r) => r.status === "ERROR");
+    if (errorRows.length === 0) {
+      res.status(400).json({
+        success: false,
+        message: "Tidak ada baris bermasalah pada berkas ini.",
+      });
+      return;
+    }
+
+    const workbook = await buildErrorReportXlsx(payload);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename=Laporan_Error_Import_${new Date().toISOString().slice(0, 10)}.xlsx`,
+    );
+    await workbook.xlsx.write(res);
+    res.end();
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Gagal membuat laporan error.",
+    });
+  }
+};
+
+////////////////////////////////////////////////////
+// IMPORT V2: Execute Validated Batch via BullMQ
+////////////////////////////////////////////////////
+export const executeImport = async (req: Request, res: Response) => {
+  try {
+    const {
+      previewToken,
+      activationMode = "DIRECT_ACTIVE",
+      skipInvalid = true,
+      sendEmail = false,
+    } = req.body as {
+      previewToken: string;
+      activationMode?: ActivationMode;
+      skipInvalid?: boolean;
+      sendEmail?: boolean;
+    };
+
+    const preview = await getImportPreview(previewToken);
+    if (!preview) {
+      res.status(404).json({
+        success: false,
+        message:
+          "Sesi pratinjau import sudah kedaluwarsa atau sudah pernah dieksekusi. Silakan unggah ulang berkas.",
+      });
+      return;
+    }
+
+    if (!skipInvalid && preview.summary.invalid > 0) {
+      res.status(400).json({
+        success: false,
+        message: `Masih terdapat ${preview.summary.invalid} baris bermasalah. Perbaiki terlebih dahulu atau aktifkan opsi lewati baris bermasalah.`,
+      });
+      return;
+    }
+
+    const validRows = preview.rows.filter((r) => r.status === "VALID");
+    if (validRows.length === 0) {
+      res.status(400).json({
+        success: false,
+        message: "Tidak ada baris valid yang dapat diimport.",
+      });
+      return;
+    }
+
+    const actorUuid = req.user?.sub || null;
+    const actorNama = req.user?.username || req.user?.email || "Superadmin CMS";
+
+    // Hapus token preview agar tidak bisa dieksekusi ganda (idempotent)
+    await deleteImportPreview(previewToken);
+
+    const batch = await prisma.importBatch.create({
+      data: {
+        fileName: preview.fileName,
+        fileType: preview.fileType,
+        activationMode,
+        sendEmail: Boolean(sendEmail),
+        totalRows: preview.summary.total,
+        successCount: 0,
+        failedCount: preview.summary.invalid,
+        skippedCount: preview.summary.invalid,
+        status: "PROCESSING",
+        uploadedByUuid: actorUuid,
+        cabangUuid: req.scope?.cabangId || null,
+      },
+    });
+
+    const job = await anggotaQueue.add("IMPORT_MEMBERS_V2", {
+      batchId: batch.id,
+      rows: validRows,
+      skippedInvalidCount: preview.summary.invalid,
+      activationMode,
+      sendEmail: Boolean(sendEmail),
+      actorUuid,
+      actorNama,
+    });
+
+    await prisma.importBatch.update({
+      where: { id: batch.id },
+      data: { jobId: String(job.id) },
+    });
+
+    res.status(202).json({
+      success: true,
+      message: "Proses import anggota dimulai.",
+      data: {
+        batchId: batch.id,
+        jobId: String(job.id),
+        totalValid: validRows.length,
+        skippedInvalid: preview.summary.invalid,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Gagal memulai eksekusi import.",
+    });
+  }
+};
+
+////////////////////////////////////////////////////
+// IMPORT V2: List Batch History
+////////////////////////////////////////////////////
+export const getImportBatches = async (req: Request, res: Response) => {
+  try {
+    const page = Math.max(1, Number(req.query.currentPage) || 1);
+    const size = Math.min(50, Math.max(1, Number(req.query.pageSize) || 10));
+    const skip = (page - 1) * size;
+
+    const where: any = {};
+    if (req.scope && !req.scope.isSuperAdmin && req.scope.cabangId) {
+      where.cabangUuid = req.scope.cabangId;
+    }
+
+    const [batches, total] = await Promise.all([
+      prisma.importBatch.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: size,
+        include: {
+          uploadedBy: {
+            select: {
+              uuid: true,
+              username: true,
+              email: true,
+            },
+          },
+        },
+      }),
+      prisma.importBatch.count({ where }),
+    ]);
+
+    const enriched = batches.map((b) => {
+      const credAvailable =
+        Boolean(b.credentialsFile) &&
+        !b.credentialsDownloadedAt &&
+        fs.existsSync(path.join(IMPORTS_DIR, b.credentialsFile!));
+
+      return {
+        ...b,
+        credentialsAvailable: credAvailable,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: enriched,
+      pagination: {
+        total,
+        currentPage: page,
+        pageSize: size,
+        totalPages: Math.max(1, Math.ceil(total / size)),
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Gagal memuat riwayat import.",
+    });
+  }
+};
+
+////////////////////////////////////////////////////
+// IMPORT V2: Single Batch Status + Live Worker Progress
+////////////////////////////////////////////////////
+export const getImportBatchDetail = async (req: Request, res: Response) => {
+  try {
+    const { batchId } = req.params as { batchId: string };
+    const batch = await prisma.importBatch.findUnique({
+      where: { id: batchId },
+      include: {
+        uploadedBy: {
+          select: { uuid: true, username: true, email: true },
+        },
+      },
+    });
+
+    if (!batch) {
+      res.status(404).json({
+        success: false,
+        message: "Batch import tidak ditemukan.",
+      });
+      return;
+    }
+
+    interface BatchProgress {
+      processed: number;
+      total: number;
+      percent: number;
+      successCount: number;
+      failedCount: number;
+    }
+
+    let progress: BatchProgress | null = null;
+
+    if (batch.status === "PROCESSING" && batch.jobId) {
+      try {
+        const job = await anggotaQueue.getJob(batch.jobId);
+        if (job && typeof job.progress === "object" && job.progress !== null) {
+          progress = job.progress as unknown as BatchProgress;
+        }
+      } catch {
+        // ignore bullmq transient lookup error
+      }
+    }
+
+    const credentialsAvailable =
+      Boolean(batch.credentialsFile) &&
+      !batch.credentialsDownloadedAt &&
+      fs.existsSync(path.join(IMPORTS_DIR, batch.credentialsFile!));
+
+    res.json({
+      success: true,
+      data: {
+        ...batch,
+        credentialsAvailable,
+        progress:
+          progress || {
+            processed: batch.status === "COMPLETED" ? batch.totalRows - batch.skippedCount : batch.successCount,
+            total: Math.max(0, batch.totalRows - batch.skippedCount),
+            percent: batch.status === "COMPLETED" ? 100 : batch.status === "FAILED" ? 100 : 10,
+            successCount: batch.successCount,
+            failedCount: Math.max(0, batch.failedCount - batch.skippedCount),
+          },
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Gagal memuat detail batch import.",
+    });
+  }
+};
+
+////////////////////////////////////////////////////
+// IMPORT V2: One-Time Credentials File Download
+////////////////////////////////////////////////////
+export const downloadBatchCredentials = async (req: Request, res: Response) => {
+  try {
+    const { batchId } = req.params as { batchId: string };
+    const batch = await prisma.importBatch.findUnique({
+      where: { id: batchId },
+    });
+
+    if (!batch || !batch.credentialsFile) {
+      res.status(404).json({
+        success: false,
+        message: "Berkas kredensial tidak tersedia untuk batch ini.",
+      });
+      return;
+    }
+
+    if (batch.credentialsDownloadedAt) {
+      res.status(410).json({
+        success: false,
+        message:
+          "Berkas kredensial sudah pernah diunduh sebelumnya dan telah dihapus demi keamanan.",
+      });
+      return;
+    }
+
+    if (!/^credentials-[0-9a-fA-F-]+\.xlsx$/.test(batch.credentialsFile)) {
+      res.status(400).json({ success: false, message: "Nama berkas tidak valid." });
+      return;
+    }
+
+    const filepath = path.join(IMPORTS_DIR, batch.credentialsFile);
+    if (!fs.existsSync(filepath)) {
+      res.status(410).json({
+        success: false,
+        message: "Berkas kredensial sudah kedaluwarsa dan terhapus otomatis.",
+      });
+      return;
+    }
+
+    await prisma.importBatch.update({
+      where: { id: batch.id },
+      data: { credentialsDownloadedAt: new Date() },
+    });
+
+    res.download(
+      filepath,
+      `Kredensial_Anggota_Batch_${batch.id.slice(0, 8)}.xlsx`,
+      () => {
+        try {
+          if (fs.existsSync(filepath)) fs.unlinkSync(filepath);
+        } catch {}
+      },
+    );
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || "Gagal mengunduh berkas kredensial.",
+    });
+  }
+};
+
+////////////////////////////////////////////////////
+// CMS SINGLE CREATE: Input Satuan Anggota + Akun + Registrasi
+////////////////////////////////////////////////////
+export const createCmsAnggota = async (req: Request, res: Response) => {
+  try {
+    const body = req.body;
+    const scope = req.scope;
+
+    // Enforcement scope untuk non-superadmin (DPD / DPC)
+    if (scope && !scope.isSuperAdmin) {
+      if (
+        scope.tingkat === "DPC" &&
+        scope.kodeKabupaten &&
+        body.kode_kabupaten &&
+        body.kode_kabupaten !== scope.kodeKabupaten
+      ) {
+        res.status(403).json({
+          success: false,
+          message: "Anda hanya dapat menambahkan anggota di wilayah DPC Anda.",
+        });
+        return;
+      }
+      if (
+        scope.tingkat === "DPD" &&
+        scope.kodeProvinsi &&
+        body.kode_provinsi &&
+        body.kode_provinsi !== scope.kodeProvinsi
+      ) {
+        res.status(403).json({
+          success: false,
+          message: "Anda hanya dapat menambahkan anggota di provinsi DPD Anda.",
+        });
+        return;
+      }
+    }
+
+    const result = await createMemberFromCms({
+      namaLengkap: body.namaLengkap,
+      tanggalLahir: body.tanggalLahir,
+      email: body.email,
+      noWa: body.noWa,
+      alamatKtp: body.alamatKtp,
+      alamatDomisili: body.alamatDomisili,
+      kotaDomisili: body.kotaDomisili,
+      tingkatPendidikan: body.tingkatPendidikan,
+      bidangProfesi: body.bidangProfesi,
+      pekerjaan: body.pekerjaan,
+      motivasiBergabung: body.motivasiBergabung,
+      dpc: body.dpc,
+      dpd: body.dpd,
+      kode_provinsi: body.kode_provinsi,
+      kode_kabupaten: body.kode_kabupaten,
+      cabangUuid: body.cabangUuid,
+      customNoKta: body.customNoKta,
+      source: "CMS_MANUAL",
+      activationMode: body.activationMode || "DIRECT_ACTIVE",
+      actorUuid: req.user?.sub || null,
+      actorNama: req.user?.username || req.user?.email || "Admin CMS",
+      sendEmail: Boolean(body.sendEmail),
+    });
+
+    res.status(201).json({
+      success: true,
+      message:
+        result.noKta
+          ? "Anggota, registrasi, dan akun berhasil dibuat serta diaktifkan."
+          : "Data registrasi anggota berhasil ditambahkan ke antrean verifikasi.",
+      data: result,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Gagal menambahkan anggota baru.";
+    const status = message.includes("sudah terdaftar") ? 409 : 400;
+    res.status(status).json({
+      success: false,
+      message,
+    });
   }
 };
 

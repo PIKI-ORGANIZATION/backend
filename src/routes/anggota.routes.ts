@@ -16,9 +16,13 @@ import {
   exportAnggotas,
   downloadExport,
   downloadTemplate,
-  parseHeaders,
-  previewImport,
-  confirmImport,
+  validateImport,
+  downloadImportErrorReport,
+  executeImport,
+  getImportBatches,
+  getImportBatchDetail,
+  downloadBatchCredentials,
+  createCmsAnggota,
   getJobStatus,
 } from "../controllers/anggota-io.controller";
 
@@ -33,22 +37,31 @@ import {
   uuidParamSchema,
   updateAnggotaSchema,
   createAnggotaSchema,
+  createCmsAnggotaSchema,
+  executeImportSchema,
 } from "../validators/anggota.schema";
 
+import path from "path";
 import multer from "multer";
 
-const excelUpload = multer({
+const spreadsheetUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
   fileFilter: (_req, file, cb) => {
-    const allowed = [
+    const ext = path.extname(file.originalname).toLowerCase();
+    const allowedMimes = [
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "application/vnd.ms-excel",
+      "text/csv",
+      "application/csv",
+      "text/plain",
+      "application/octet-stream",
     ];
-    if (allowed.includes(file.mimetype)) {
+    const allowedExts = [".xlsx", ".xls", ".csv"];
+    if (allowedExts.includes(ext) && allowedMimes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error("Hanya file Excel (.xlsx / .xls) yang diperbolehkan"));
+      cb(new Error("Hanya berkas Excel (.xlsx / .xls) atau CSV (.csv) yang diperbolehkan"));
     }
   },
 });
@@ -112,36 +125,73 @@ router.get(
 );
 
 ////////////////////////////////////////////////////
-// IMPORT: Parse file headers for mapping step
+// IMPORT V2: Template (.xlsx | .csv), Dry-Run, Execute, Batches & Credentials
 ////////////////////////////////////////////////////
-router.post(
-  "/import/parse-headers",
+router.get(
+  "/import/template",
   authenticate,
   authorize("ANGGOTA_CREATE", "SENIOR_CREATE", "MANAGE_ALL_CABANG"),
-  excelUpload.single("file"),
-  parseHeaders
+  downloadTemplate
+);
+
+router.post(
+  "/import/validate",
+  authenticate,
+  authorize("MANAGE_ALL_CABANG"),
+  scope,
+  spreadsheetUpload.single("file"),
+  validateImport
+);
+
+router.get(
+  "/import/error-report/:previewToken",
+  authenticate,
+  authorize("MANAGE_ALL_CABANG"),
+  downloadImportErrorReport
+);
+
+router.post(
+  "/import/execute",
+  authenticate,
+  authorize("MANAGE_ALL_CABANG"),
+  scope,
+  validate(executeImportSchema),
+  executeImport
+);
+
+router.get(
+  "/import/batches",
+  authenticate,
+  authorize("MANAGE_ALL_CABANG"),
+  scope,
+  getImportBatches
+);
+
+router.get(
+  "/import/batches/:batchId",
+  authenticate,
+  authorize("MANAGE_ALL_CABANG"),
+  scope,
+  getImportBatchDetail
+);
+
+router.get(
+  "/import/batches/:batchId/credentials",
+  authenticate,
+  authorize("MANAGE_ALL_CABANG"),
+  downloadBatchCredentials
 );
 
 ////////////////////////////////////////////////////
-// IMPORT: Preview uploaded file
+// CMS SINGLE CREATE: Input Satuan (Registrasi + Anggota + Akun)
 ////////////////////////////////////////////////////
 router.post(
-  "/import/preview",
-  authenticate,
-  authorize("ANGGOTA_CREATE", "SENIOR_CREATE", "MANAGE_ALL_CABANG"),
-  excelUpload.single("file"),
-  previewImport
-);
-
-////////////////////////////////////////////////////
-// IMPORT: Confirm & enqueue import job
-////////////////////////////////////////////////////
-router.post(
-  "/import/confirm",
+  "/cms-create",
   authenticate,
   authorize("ANGGOTA_CREATE", "SENIOR_CREATE", "MANAGE_ALL_CABANG"),
   scope,
-  confirmImport
+  validate(createCmsAnggotaSchema),
+  createCmsAnggota
 );
 
 ////////////////////////////////////////////////////

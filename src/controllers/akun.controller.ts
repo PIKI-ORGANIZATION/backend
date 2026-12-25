@@ -9,9 +9,10 @@ import { revokeAllUserSessions } from "../services/authToken.service";
 ////////////////////////////////////////////////////
 export const getAkuns = async (req: Request, res: Response) => {
   try {
-    const { search, statusAkun, currentPage, pageSize } = req.query as {
+    const { search, statusAkun, sumberPendaftaran, currentPage, pageSize } = req.query as {
       search?: string;
       statusAkun?: string;
+      sumberPendaftaran?: string;
       currentPage?: string;
       pageSize?: string;
     };
@@ -39,6 +40,15 @@ export const getAkuns = async (req: Request, res: Response) => {
     ////////////////////////////////////////////////////
     if (statusAkun) {
       whereCondition.statusAkun = statusAkun;
+    }
+
+    if (
+      sumberPendaftaran &&
+      ["WEB_REGISTRASI", "CMS_MANUAL", "CMS_BULK_IMPORT"].includes(
+        sumberPendaftaran,
+      )
+    ) {
+      whereCondition.sumberPendaftaran = sumberPendaftaran;
     }
 
     ////////////////////////////////////////////////////
@@ -228,6 +238,7 @@ export const getAkunByIdentifier = async (
             email,
             username,
             password: hashedPassword,
+            sumberPendaftaran: "CMS_MANUAL",
             anggotaUuid,
             cabangUuid,
           },

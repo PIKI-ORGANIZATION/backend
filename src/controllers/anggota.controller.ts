@@ -26,6 +26,8 @@ export const getAnggotas = async (req: Request, res: Response) => {
       approvalStatus,
       statusKta,
       statusKeanggotaan,
+      sumberPendaftaran,
+      importBatchId,
       kodeProvinsi,
       provinsi,
       kodeKabupaten,
@@ -47,6 +49,8 @@ export const getAnggotas = async (req: Request, res: Response) => {
       approvalStatus?: string;
       statusKta?: string;
       statusKeanggotaan?: string;
+      sumberPendaftaran?: string;
+      importBatchId?: string;
       kodeProvinsi?: string;
       provinsi?: string;
       kodeKabupaten?: string;
@@ -249,6 +253,19 @@ export const getAnggotas = async (req: Request, res: Response) => {
       }
     }
 
+    if (
+      sumberPendaftaran &&
+      ["WEB_REGISTRASI", "CMS_MANUAL", "CMS_BULK_IMPORT"].includes(
+        sumberPendaftaran,
+      )
+    ) {
+      andConditions.push({ sumberPendaftaran });
+    }
+
+    if (importBatchId && uuidRegex.test(importBatchId)) {
+      andConditions.push({ importBatchId });
+    }
+
     // Drill-down wilayah (DPD / DPC): gunakan resolver 4-lapis yang sama persis
     // dengan statistik DPD/DPC agar angka bar chart & dropdown DPC selalu 100% sinkron.
     if (kodeKabupaten || kodeProvinsi) {
@@ -341,12 +358,20 @@ export const getAnggotas = async (req: Request, res: Response) => {
         take: size,
         include: {
           cabang: true,
+          importBatch: {
+            select: {
+              id: true,
+              fileName: true,
+              createdAt: true,
+            },
+          },
           akun: {
             select: {
               uuid: true,
               email: true,
               username: true,
               statusAkun: true,
+              sumberPendaftaran: true,
               registrasiList: {
                 select: {
                   id: true,
@@ -355,6 +380,7 @@ export const getAnggotas = async (req: Request, res: Response) => {
                   kode_provinsi: true,
                   kode_kabupaten: true,
                   statusVerifikasi: true,
+                  sumberPendaftaran: true,
                 },
               },
             },
@@ -538,11 +564,32 @@ export const getAnggotaById = async (req: Request, res: Response) => {
       where: { uuid: uuid as string },
       include: {
         cabang: true,
+        importBatch: {
+          select: {
+            id: true,
+            fileName: true,
+            fileType: true,
+            createdAt: true,
+            uploadedBy: {
+              select: {
+                username: true,
+                email: true,
+              },
+            },
+          },
+        },
+        createdBy: {
+          select: {
+            username: true,
+            email: true,
+          },
+        },
         akun: {
           select: {
             uuid: true,
             email: true,
             username: true,
+            sumberPendaftaran: true,
             cabangUuid: true,
             roles: {
               include: {

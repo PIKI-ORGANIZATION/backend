@@ -1,6 +1,11 @@
 import { prisma } from "../config/prisma";
 import bcrypt from "bcrypt";
+import { SumberPendaftaran } from "@prisma/client";
 import { RequestScope } from "../middlewares/scope.middleware";
+import {
+  generateSafeNoKta,
+  generateUniqueUsername,
+} from "./memberOnboarding.service";
 import {
   sendRegistrasiSubmitEmail,
   sendRegistrasiVerifikasiEmail,
@@ -119,7 +124,8 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
         email: data.email,
         alamatKtp: data.alamatKtp || data.alamatDomisili,
         alamatDomisili: data.alamatDomisili,
-        fileKtpUrl: data.fileKtpUrl,
+        fileKtpUrl: data.fileKtpUrl || null,
+        sumberPendaftaran: "WEB_REGISTRASI",
         // akunUuid dihapus karena belum dibuat
         dpd: data.dpd || null,
         dpc: data.dpc || null,
@@ -303,6 +309,8 @@ export const getRegistrasiList = async (params: {
   search?: string;
   statusVerifikasi?: string;
   statusPembayaran?: string;
+  sumberPendaftaran?: string;
+  importBatchId?: string;
   langkahSekarang?: number;
   cabangUuid?: string;
   skip?: number;
@@ -334,6 +342,17 @@ export const getRegistrasiList = async (params: {
     }
   }
   if (params.statusPembayaran) where.statusPembayaran = params.statusPembayaran;
+  if (
+    params.sumberPendaftaran &&
+    ["WEB_REGISTRASI", "CMS_MANUAL", "CMS_BULK_IMPORT"].includes(
+      params.sumberPendaftaran,
+    )
+  ) {
+    where.sumberPendaftaran = params.sumberPendaftaran as SumberPendaftaran;
+  }
+  if (params.importBatchId) {
+    where.importBatchId = params.importBatchId;
+  }
   if (params.langkahSekarang)
     where.langkahSekarang = Number(params.langkahSekarang);
 
@@ -724,27 +743,7 @@ export const aktivasiKta = async (params: {
   const reg = await prisma.registrasi.findUnique({ where: { id: params.id } });
   if (!reg) throw new Error("Data registrasi tidak ditemukan");
 
-  // 1. Generate Nomor KTA: PP.KK.UUUU.DDMMYY
-  const pp = (reg.kode_provinsi || "00").padStart(2, "0").slice(-2);
-  const kk = (reg.kode_kabupaten || "00").padStart(2, "0").slice(-2);
-  
-  // Format Tanggal Lahir (DDMMYY)
-  const dob = new Date(reg.tanggalLahir);
-  const dd = String(dob.getDate()).padStart(2, "0");
-  const mm = String(dob.getMonth() + 1).padStart(2, "0");
-  const yy = String(dob.getFullYear()).slice(-2);
-  const ddmmyy = `${dd}${mm}${yy}`;
-
-  // Ambil nomor urut KTA (berdasarkan total KTA aktif di tabel Anggota + 1)
-  const totalKtaActive = await prisma.anggota.count({
-    where: { statusKta: "ACTIVE" }
-  });
-  const uuuu = String(totalKtaActive + 1).padStart(4, "0");
-
-  const noKta = params.customNoKta || `${pp}.${kk}.${uuuu}.${ddmmyy}`;
-  const fileKtaUrl = `/uploads/kta/${reg.id}.pdf`;
-
-  // 2. Generate Password 8 Karakter Unik
+  // 1. Generate Password 8 Karakter Unik
   const generatePassword = () => {
     const chars = "abcdefghijklmnopqrstuvwxyz";
     const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -764,12 +763,20 @@ export const aktivasiKta = async (params: {
 
   const plainPassword = generatePassword();
   const hashedPassword = await bcrypt.hash(plainPassword, 10);
+  const fileKtaUrl = `/uploads/kta/${reg.id}.pdf`;
   let finalUsername = "";
+  let noKta = "";
 
   const updated = await prisma.$transaction(async (tx) => {
+    noKta = await generateSafeNoKta(tx, {
+      kodeProvinsi: reg.kode_provinsi,
+      kodeKabupaten: reg.kode_kabupaten,
+      tanggalLahir: new Date(reg.tanggalLahir),
+      customNoKta: params.customNoKta,
+    });
+
     // 3. Buat Akun User
-    const namePrefix = reg.namaLengkap.replace(/[^a-zA-Z0-9]/g, "").toLowerCase().substring(0, 10);
-    finalUsername = `${namePrefix}${Math.floor(100 + Math.random() * 900)}`;
+    finalUsername = await generateUniqueUsername(tx, reg.namaLengkap);
 
     const newAkun = await tx.akun.create({
       data: {
@@ -777,6 +784,7 @@ export const aktivasiKta = async (params: {
         username: finalUsername,
         password: hashedPassword,
         statusAkun: "ACTIVE",
+        sumberPendaftaran: reg.sumberPendaftaran || "WEB_REGISTRASI",
       },
     });
 
@@ -830,6 +838,8 @@ export const aktivasiKta = async (params: {
           isApprovedByDPC: true,
           isApprovedByDPP: true,
           statusKeanggotaan: "MEMBER",
+          sumberPendaftaran: reg.sumberPendaftaran || "WEB_REGISTRASI",
+          importBatchId: reg.importBatchId || null,
           noKta,
           statusKta: "ACTIVE",
           fileKtaUrl,

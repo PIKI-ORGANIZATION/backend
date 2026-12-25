@@ -77,8 +77,56 @@ export const updateAnggotaSchema = anggotaSchema.partial();
 export const approveAnggotaSchema = z.object({});
 
 ////////////////////////////////////////////////////
+// CMS SINGLE MEMBER ONBOARDING (Akun + Registrasi + Anggota)
+////////////////////////////////////////////////////
+export const createCmsAnggotaSchema = z.object({
+  namaLengkap: z.string().trim().min(3, "Nama lengkap minimal 3 karakter"),
+  tanggalLahir: z
+    .string()
+    .trim()
+    .min(1, "Tanggal lahir wajib diisi")
+    .refine((val) => !isNaN(Date.parse(val)), "Format tanggal lahir tidak valid"),
+  email: z.string().trim().email("Format email tidak valid"),
+  noWa: z
+    .string()
+    .trim()
+    .min(8, "Nomor WhatsApp minimal 8 digit")
+    .max(20, "Nomor WhatsApp maksimal 20 digit"),
+  alamatKtp: z.string().trim().optional().nullable(),
+  alamatDomisili: z.string().trim().min(5, "Alamat domisili minimal 5 karakter"),
+  kotaDomisili: z.string().trim().optional().nullable(),
+  tingkatPendidikan: z.string().trim().min(1, "Tingkat pendidikan wajib dipilih"),
+  bidangProfesi: z.string().trim().optional().nullable(),
+  pekerjaan: z.string().trim().optional().nullable(),
+  motivasiBergabung: z.string().trim().optional().nullable(),
+  dpc: z.string().trim().min(1, "Wilayah DPC / Cabang wajib dipilih"),
+  dpd: z.string().trim().optional().nullable(),
+  kode_provinsi: z.string().trim().optional().nullable(),
+  kode_kabupaten: z.string().trim().optional().nullable(),
+  cabangUuid: z.string().uuid().optional().nullable(),
+  customNoKta: z.string().trim().max(40).optional().nullable(),
+  activationMode: z
+    .enum(["DIRECT_ACTIVE", "PENDING_VERIFICATION"])
+    .optional()
+    .default("DIRECT_ACTIVE"),
+  sendEmail: z.boolean().optional().default(false),
+});
+
+export const executeImportSchema = z.object({
+  previewToken: z.string().uuid("Token pratinjau import tidak valid"),
+  activationMode: z
+    .enum(["DIRECT_ACTIVE", "PENDING_VERIFICATION"])
+    .optional()
+    .default("DIRECT_ACTIVE"),
+  skipInvalid: z.boolean().optional().default(true),
+  sendEmail: z.boolean().optional().default(false),
+});
+
+////////////////////////////////////////////////////
 // TYPES
 ////////////////////////////////////////////////////
 export type CreateAnggotaInput = z.infer<typeof createAnggotaSchema>;
 export type UpdateAnggotaInput = z.infer<typeof updateAnggotaSchema>;
 export type ApproveAnggotaInput = z.infer<typeof approveAnggotaSchema>;
+export type CreateCmsAnggotaInput = z.infer<typeof createCmsAnggotaSchema>;
+export type ExecuteImportInput = z.infer<typeof executeImportSchema>;

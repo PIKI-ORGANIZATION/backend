@@ -15,6 +15,7 @@ model Akun {
   username            String              @unique @default(uuid())
   password            String
   statusAkun          String              @default("PENDING_VERIFICATION")
+  sumberPendaftaran   SumberPendaftaran   @default(WEB_REGISTRASI)
   tokenVersion        Int                 @default(0)
   emailVerifyToken    String?             @unique
   emailVerifyExpiry   DateTime?
@@ -50,6 +51,9 @@ model Akun {
   programInsert       ProgramKerja[]      @relation("ProgramInsertBy")
   registrasiList      Registrasi?
   refreshTokens       RefreshToken[]
+  importBatches       ImportBatch[]       @relation("ImportBatchUploader")
+
+  @@index([sumberPendaftaran])
 }
 
 model RefreshToken {
@@ -96,6 +100,8 @@ model Anggota {
   instagram         String?
   facebook          String?
   statusKeanggotaan String               @default("NON_MEMBER")
+  sumberPendaftaran SumberPendaftaran    @default(WEB_REGISTRASI)
+  importBatchId     String?              @db.Uuid
   noKta             String?              @unique
   statusKta         String?              @default("INACTIVE")
   fileKtaUrl        String?
@@ -124,7 +130,11 @@ model Anggota {
   pekerjaanRef      MasterPekerjaan?     @relation(fields: [pekerjaanUuid], references: [uuid])
   pendidikanRef     MasterPendidikan?    @relation(fields: [pendidikanUuid], references: [uuid])
   updatedBy         Akun?                @relation("AnggotaUpdateBy", fields: [update_by], references: [uuid])
+  importBatch       ImportBatch?         @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
   strukturDPP       StrukturOrganisasi[] @relation("StrukturAnggota")
+
+  @@index([sumberPendaftaran])
+  @@index([importBatchId])
 }
 
 /// ///////////////////////////////////////////////
@@ -173,6 +183,7 @@ model Cabang {
   faqList                FAQ[]
   programList            ProgramKerja[]
   agendaList             AgendaKegiatan[]
+  importBatches          ImportBatch[]
 }
 
 model MisiCabang {
@@ -706,7 +717,9 @@ model Registrasi {
   email                 String
   alamatKtp             String?
   alamatDomisili        String
-  fileKtpUrl            String
+  fileKtpUrl            String?
+  sumberPendaftaran     SumberPendaftaran @default(WEB_REGISTRASI)
+  importBatchId         String?           @db.Uuid
   dpd                   String?
   dpc                   String?
   kode_provinsi         String?
@@ -740,10 +753,43 @@ model Registrasi {
   updated_by            String?         @db.Uuid
   cabangUuid            String?         @db.Uuid
   akun                  Akun?           @relation(fields: [akunUuid], references: [uuid])
-  cabang                Cabang?         @relation(fields: [cabangUuid], references: [uuid])
+  cabang                Cabang?           @relation(fields: [cabangUuid], references: [uuid])
+  importBatch           ImportBatch?      @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
   logs                  RegistrasiLog[]
 
+  @@index([sumberPendaftaran])
+  @@index([importBatchId])
   @@map("registrasi")
+}
+
+model ImportBatch {
+  id                      String       @id @default(uuid()) @db.Uuid
+  fileName                String       @db.VarChar(255)
+  fileType                String       @db.VarChar(16) // XLSX | CSV
+  activationMode          String       @default("DIRECT_ACTIVE") @db.VarChar(32) // DIRECT_ACTIVE | PENDING_VERIFICATION
+  sendEmail               Boolean      @default(false)
+  totalRows               Int          @default(0)
+  successCount            Int          @default(0)
+  failedCount             Int          @default(0)
+  skippedCount            Int          @default(0)
+  status                  String       @default("PROCESSING") @db.VarChar(32) // PROCESSING | COMPLETED | FAILED
+  jobId                   String?      @db.VarChar(128)
+  uploadedByUuid          String?      @db.Uuid
+  cabangUuid              String?      @db.Uuid
+  errorSummary            Json?
+  credentialsFile         String?      @db.VarChar(255)
+  credentialsDownloadedAt DateTime?
+  createdAt               DateTime     @default(now())
+  completedAt             DateTime?
+  uploadedBy              Akun?        @relation("ImportBatchUploader", fields: [uploadedByUuid], references: [uuid], onDelete: SetNull)
+  cabang                  Cabang?      @relation(fields: [cabangUuid], references: [uuid], onDelete: SetNull)
+  registrasiList          Registrasi[]
+  anggotaList             Anggota[]
+
+  @@index([uploadedByUuid])
+  @@index([status])
+  @@index([createdAt])
+  @@map("import_batches")
 }
 
 model RegistrasiLog {
@@ -832,4 +878,10 @@ enum JenisAktivitas {
   CREATE
   UPDATE
   DELETE
+}
+
+enum SumberPendaftaran {
+  WEB_REGISTRASI
+  CMS_MANUAL
+  CMS_BULK_IMPORT
 }
