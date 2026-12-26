@@ -10,42 +10,48 @@ export const uuidParamSchema = z.object({
 ////////////////////////////////////////////////////
 // BASE CABANG SCHEMA
 ////////////////////////////////////////////////////
+const emptyToNull = (val: unknown) =>
+  typeof val === "string" && val.trim() === "" ? null : val;
+
 const baseCabangSchema = z.object({
   namaCabang: z.string().trim().min(3),
 
-  alamat: z.string().trim().nullable().optional(),
+  alamat: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
-  kabupatenKota: z.string().trim().min(3),
+  kabupatenKota: z.string().trim().min(2),
 
-  provinsi: z.string().trim().min(3),
+  provinsi: z.string().trim().min(2),
 
-  wilayah: z.string().trim().nullable().optional(),
+  wilayah: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
   statusCabang: z.string().trim().optional(),
 
   isCabang: z.boolean().optional(),
 
-  deskripsiCabang: z.string().trim().min(5),
+  deskripsiCabang: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
   ////////////////////////////////////////////////////
   // VISI MISI
   ////////////////////////////////////////////////////
-  visi: z.string().trim().min(5),
+  visi: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
-  misi: z.array(z.string().trim().min(1)).min(1),
+  misi: z.array(z.string().trim().min(1)).optional(),
 
   ////////////////////////////////////////////////////
   // KONTAK CABANG
   ////////////////////////////////////////////////////
-  noWa: z.string().regex(/^[0-9+]+$/),
+  noWa: z.preprocess(
+    emptyToNull,
+    z.string().trim().regex(/^[0-9+\-\s()]+$/).nullable().optional(),
+  ),
 
-  instagram: z.string().trim(),
+  instagram: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
-  facebook: z.string().trim(),
+  facebook: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
-  youtube: z.string().trim(),
+  youtube: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
-  email: z.string().email(),
+  email: z.preprocess(emptyToNull, z.string().trim().email().nullable().optional()),
 
   ////////////////////////////////////////////////////
   // HOME HERO SECTION

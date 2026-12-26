@@ -45,7 +45,7 @@ function normalizeCode(raw?: string | null): string {
   return raw.replace(/\./g, "").trim();
 }
 
-function normalizeProvinceName(raw?: string | null): string {
+export function normalizeProvinceName(raw?: string | null): string {
   if (!raw) return "";
   let s = raw
     .toLowerCase()
@@ -97,7 +97,7 @@ function normalizeProvinceName(raw?: string | null): string {
   return s;
 }
 
-function normalizeRegencyName(raw?: string | null): string {
+export function normalizeRegencyName(raw?: string | null): string {
   if (!raw) return "";
   return raw
     .toLowerCase()
@@ -105,6 +105,10 @@ function normalizeRegencyName(raw?: string | null): string {
     .replace(/\./g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function invalidateWilayahStatsCache(): void {
+  cachedResult = null;
 }
 
 async function computeWilayahStats(

@@ -148,13 +148,14 @@ model Cabang {
   wilayah                String?
   statusCabang           String                @default("ACTIVE")
   isCabang               Boolean               @default(true)
-  deskripsiCabang        String
-  visi                   String
-  noWa                   String
-  instagram              String
-  facebook               String
-  youtube                String
-  email                  String                @unique
+  isProfileComplete      Boolean               @default(false)
+  deskripsiCabang        String?
+  visi                   String?
+  noWa                   String?
+  instagram              String?
+  facebook               String?
+  youtube                String?
+  email                  String?               @unique
   urlBannerImg           String?
   titleHomeHero          String?
   headlineHomeHero       String?
@@ -184,6 +185,8 @@ model Cabang {
   programList            ProgramKerja[]
   agendaList             AgendaKegiatan[]
   importBatches          ImportBatch[]
+
+  @@index([statusCabang, isProfileComplete])
 }
 
 model MisiCabang {

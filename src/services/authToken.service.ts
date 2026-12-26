@@ -144,11 +144,16 @@ export function buildAccessTokenPayload(
   akun: SessionAkun,
   options?: { isFromAdmin?: boolean },
 ) {
-  const roles = akun.roles.map((r) => r.role.namaRole);
+  const activeAkunRoles = akun.roles.filter(
+    (ar) => ar.role.statusRole === "ACTIVE",
+  );
+  const roles = activeAkunRoles.map((r) => r.role.namaRole);
   const permissions = [
     ...new Set(
-      akun.roles.flatMap((ar) =>
-        ar.role.permissions.map((rp) => rp.permission.namaPermission),
+      activeAkunRoles.flatMap((ar) =>
+        ar.role.permissions
+          .filter((rp) => rp.permission.statusPermission === "ACTIVE")
+          .map((rp) => rp.permission.namaPermission),
       ),
     ),
   ];
@@ -158,9 +163,9 @@ export function buildAccessTokenPayload(
   const cabang = akun.cabang ?? akun.anggota?.cabang ?? null;
   const dpdId = akun.cabang?.dpdId ?? null;
   const dpcId = akun.cabang?.dpcId ?? null;
-  const hasAdminRole = roles.some(
-    (role) => role !== "USER" && role !== "MEMBER",
-  );
+  const hasAdminRole =
+    roles.some((role) => !["USER", "MEMBER"].includes(role.toUpperCase())) ||
+    permissions.length > 0;
   const isFromAdmin =
     options?.isFromAdmin !== undefined ? options.isFromAdmin : hasAdminRole;
 

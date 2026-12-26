@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../config/prisma";
 import type { Prisma } from "@prisma/client";
+import { revokeAllUserSessions } from "../services/authToken.service";
 
 // Shared include for permission relations + account count
 const withPermissions = {
@@ -257,13 +258,78 @@ export const updateRole = async (req: Request, res: Response) => {
   }
 };
 
-// POST /roles/:uuid/delete (soft delete -> INACTIVE)
+// GET /roles/:uuid/akuns — Daftar akun yang saat ini tertaut pada role ini
+export const getRoleAccounts = async (req: Request, res: Response) => {
+  try {
+    const uuid = req.params.uuid as string;
+    const role = await prisma.role.findUnique({
+      where: { uuid },
+      select: { uuid: true, namaRole: true },
+    });
+
+    if (!role) {
+      return res.status(404).json({ message: "Role tidak ditemukan" });
+    }
+
+    const links = await prisma.akunRole.findMany({
+      where: { roleUuid: uuid },
+      include: {
+        akun: {
+          select: {
+            uuid: true,
+            username: true,
+            email: true,
+            statusAkun: true,
+            cabang: { select: { namaCabang: true } },
+            anggota: {
+              select: {
+                namaLengkap: true,
+                cabang: { select: { namaCabang: true } },
+              },
+            },
+            _count: { select: { roles: true } },
+          },
+        },
+      },
+      orderBy: { insert_at: "desc" },
+    });
+
+    const accounts = links.map((item) => ({
+      uuid: item.akun.uuid,
+      username: item.akun.username,
+      email: item.akun.email,
+      statusAkun: item.akun.statusAkun,
+      namaLengkap: item.akun.anggota?.namaLengkap ?? null,
+      namaCabang:
+        item.akun.cabang?.namaCabang ??
+        item.akun.anggota?.cabang?.namaCabang ??
+        null,
+      totalRoles: item.akun._count.roles,
+    }));
+
+    return res.json({
+      role,
+      total: accounts.length,
+      accounts,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Gagal memuat daftar akun role" });
+  }
+};
+
+// POST /roles/:uuid/delete (soft delete -> INACTIVE, mendukung reassign atomik)
 export const deleteRole = async (req: Request, res: Response) => {
   try {
     const uuid = req.params.uuid as string;
+    const { reassignToRoleUuid } = (req.body || {}) as {
+      reassignToRoleUuid?: string | null;
+    };
+
     const existing = await prisma.role.findUnique({
       where: { uuid },
-      include: { _count: { select: { akuns: true } } },
+      include: {
+        akuns: { select: { akunUuid: true } },
+      },
     });
     if (!existing) {
       return res.status(404).json({ message: "Role tidak ditemukan" });
@@ -273,9 +339,71 @@ export const deleteRole = async (req: Request, res: Response) => {
         message: "Role sistem SUPER_ADMIN tidak dapat dinonaktifkan.",
       });
     }
-    if (existing._count.akuns > 0) {
-      return res.status(409).json({
-        message: `Role "${existing.namaRole}" masih digunakan oleh ${existing._count.akuns} akun sehingga tidak dapat dinonaktifkan.`,
+
+    const affectedAkunUuids = Array.from(
+      new Set(existing.akuns.map((a) => a.akunUuid)),
+    );
+
+    if (affectedAkunUuids.length > 0) {
+      if (!reassignToRoleUuid) {
+        return res.status(409).json({
+          message: `Role "${existing.namaRole}" masih digunakan oleh ${affectedAkunUuids.length} akun. Pilih role pengganti untuk memindahkan akun sebelum menonaktifkan.`,
+        });
+      }
+
+      if (reassignToRoleUuid === uuid) {
+        return res.status(400).json({
+          message: "Role pengganti tidak boleh sama dengan role yang dinonaktifkan.",
+        });
+      }
+
+      const targetRole = await prisma.role.findUnique({
+        where: { uuid: reassignToRoleUuid },
+        select: { uuid: true, namaRole: true, statusRole: true },
+      });
+
+      if (!targetRole || targetRole.statusRole !== "ACTIVE") {
+        return res.status(400).json({
+          message: "Role pengganti tidak ditemukan atau sedang nonaktif.",
+        });
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.akunRole.createMany({
+          data: affectedAkunUuids.map((akunUuid) => ({
+            akunUuid,
+            roleUuid: targetRole.uuid,
+            insert_by: req.user?.sub ?? null,
+          })),
+          skipDuplicates: true,
+        });
+
+        await tx.akunRole.deleteMany({
+          where: { roleUuid: uuid },
+        });
+
+        await tx.role.update({
+          where: { uuid },
+          data: { statusRole: "INACTIVE" },
+        });
+      });
+
+      // Cabut sesi aktif akun terdampak agar hak akses role pengganti langsung berlaku
+      await Promise.all(
+        affectedAkunUuids.map((akunUuid) =>
+          revokeAllUserSessions(akunUuid).catch((err) => {
+            console.error(
+              `Gagal memperbarui sesi akun ${akunUuid} setelah reassign role:`,
+              err,
+            );
+          }),
+        ),
+      );
+
+      return res.json({
+        message: `${affectedAkunUuids.length} akun berhasil dipindahkan ke role "${targetRole.namaRole}" dan role "${existing.namaRole}" telah dinonaktifkan.`,
+        reassignedCount: affectedAkunUuids.length,
+        targetRoleName: targetRole.namaRole,
       });
     }
 
@@ -283,8 +411,11 @@ export const deleteRole = async (req: Request, res: Response) => {
       where: { uuid },
       data: { statusRole: "INACTIVE" },
     });
-    res.json({ message: "Role berhasil dinonaktifkan" });
+    return res.json({
+      message: "Role berhasil dinonaktifkan",
+      reassignedCount: 0,
+    });
   } catch (error) {
-    res.status(500).json({ error: "Failed to delete role" });
+    return res.status(500).json({ error: "Failed to delete role" });
   }
 };

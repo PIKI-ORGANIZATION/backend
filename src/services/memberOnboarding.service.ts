@@ -3,6 +3,11 @@ import bcrypt from "bcrypt";
 import { Prisma, SumberPendaftaran } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { sendRegistrasiAktivasiKtaEmail } from "../config/email";
+import {
+  invalidateWilayahStatsCache,
+  normalizeProvinceName,
+  normalizeRegencyName,
+} from "./publicWilayahStats.service";
 
 export type ActivationMode = "DIRECT_ACTIVE" | "PENDING_VERIFICATION";
 
@@ -290,7 +295,49 @@ export async function resolveWilayahForMember(
     }
   }
 
-  // 4. Fallback resolve cabangUuid dari kode_kabupaten / kode_provinsi
+  // 4. Fallback resolve kode_provinsi / kode_kabupaten dari DataMasterWilayah
+  // (penting untuk baris dpd_dpc seperti "Kota Jakarta Selatan" yang kodenya masih null di DB)
+  if (!kode_kabupaten || !kode_provinsi) {
+    const targetReg = normalizeRegencyName(dpc);
+    const targetProv = normalizeProvinceName(dpd);
+
+    if (targetReg || targetProv) {
+      const masterRows = await tx.dataMasterWilayah.findMany({
+        distinct: ["kode_provinsi", "kode_kabupaten"],
+        select: {
+          kode_provinsi: true,
+          nama_provinsi: true,
+          kode_kabupaten: true,
+          nama_kabupaten: true,
+        },
+      });
+
+      if (targetReg) {
+        const regMatch = masterRows.find((m) => {
+          const mReg = normalizeRegencyName(m.nama_kabupaten);
+          if (!mReg || mReg !== targetReg) return false;
+          if (!targetProv) return true;
+          return normalizeProvinceName(m.nama_provinsi) === targetProv;
+        }) ?? masterRows.find((m) => normalizeRegencyName(m.nama_kabupaten) === targetReg);
+
+        if (regMatch) {
+          kode_kabupaten = kode_kabupaten || regMatch.kode_kabupaten || null;
+          kode_provinsi = kode_provinsi || regMatch.kode_provinsi || null;
+        }
+      }
+
+      if (!kode_provinsi && targetProv) {
+        const provMatch = masterRows.find(
+          (m) => normalizeProvinceName(m.nama_provinsi) === targetProv,
+        );
+        if (provMatch) {
+          kode_provinsi = provMatch.kode_provinsi || null;
+        }
+      }
+    }
+  }
+
+  // 5. Fallback resolve cabangUuid dari kode_kabupaten / kode_provinsi
   if (!cabangUuid && kode_kabupaten) {
     const dpcCabang = await tx.cabang.findFirst({
       where: { dpcRef: { is: { kode_kabupaten } } },
@@ -639,6 +686,9 @@ export async function createMemberFromCms(
       statusVerifikasi: initialStatusVerifikasi,
     };
   });
+
+  // Pastikan cache statistik wilayah langsung segar setelah anggota baru ditambahkan
+  invalidateWilayahStatsCache();
 
   // Kirim email aktivasi secara non-blocking jika diminta & akun sudah dibuat
   if (

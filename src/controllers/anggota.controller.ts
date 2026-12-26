@@ -3,7 +3,11 @@ import jwt from "jsonwebtoken";
 import { prisma } from "../config/prisma";
 import { ApiResponse } from "../utils/apiResponse";
 import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
-import { getAnggotaUuidsByWilayah } from "../services/publicWilayahStats.service";
+import {
+  getAnggotaUuidsByWilayah,
+  normalizeProvinceName,
+  normalizeRegencyName,
+} from "../services/publicWilayahStats.service";
 
 /** Resolve Anggota UUID from Akun UUID (for audit FK fields) */
 async function getAnggotaUuid(akunUuid: string): Promise<string | null> {
@@ -31,6 +35,7 @@ export const getAnggotas = async (req: Request, res: Response) => {
       kodeProvinsi,
       provinsi,
       kodeKabupaten,
+      dpc,
       bulan,
       bidangProfesiUuid,
       currentPage,
@@ -54,6 +59,7 @@ export const getAnggotas = async (req: Request, res: Response) => {
       kodeProvinsi?: string;
       provinsi?: string;
       kodeKabupaten?: string;
+      dpc?: string;
       bulan?: string;
       bidangProfesiUuid?: string;
       currentPage?: string;
@@ -266,34 +272,126 @@ export const getAnggotas = async (req: Request, res: Response) => {
       andConditions.push({ importBatchId });
     }
 
-    // Drill-down wilayah (DPD / DPC): gunakan resolver 4-lapis yang sama persis
-    // dengan statistik DPD/DPC agar angka bar chart & dropdown DPC selalu 100% sinkron.
-    if (kodeKabupaten || kodeProvinsi) {
-      const matchedUuids = await getAnggotaUuidsByWilayah({
-        kodeProvinsi: kodeProvinsi ? String(kodeProvinsi) : undefined,
-        kodeKabupaten: kodeKabupaten ? String(kodeKabupaten) : undefined,
-      });
-      andConditions.push({ uuid: { in: matchedUuids } });
-    } else if (provinsi) {
-      const resolvedProvName = String(provinsi).trim();
-      if (resolvedProvName) {
-        andConditions.push({
-          OR: [
-            { provinsi: { equals: resolvedProvName, mode: "insensitive" } },
-            {
-              cabang: {
-                provinsi: { equals: resolvedProvName, mode: "insensitive" },
-              },
+    // Filter wilayah (DPD / DPC): gunakan resolver 4-lapis + fallback nama DPC/DPD
+    // agar wilayah yang kode_kabupaten/kode_provinsi-nya masih null (mis. Kota Jakarta Selatan)
+    // maupun anggota baru langsung akurat 100%.
+    const trimmedDpc = dpc ? String(dpc).trim() : "";
+    const trimmedProv = provinsi ? String(provinsi).trim() : "";
+    const trimmedKodeKab = kodeKabupaten ? String(kodeKabupaten).trim() : "";
+    const trimmedKodeProv = kodeProvinsi ? String(kodeProvinsi).trim() : "";
+
+    if (trimmedKodeKab || trimmedDpc) {
+      const orConditions: any[] = [];
+      let effectiveKodeKab = trimmedKodeKab;
+
+      if (!effectiveKodeKab && trimmedDpc) {
+        const targetReg = normalizeRegencyName(trimmedDpc);
+        const targetProv = normalizeProvinceName(trimmedProv);
+        if (targetReg) {
+          const masterRows = await prisma.dataMasterWilayah.findMany({
+            distinct: ["kode_provinsi", "kode_kabupaten"],
+            select: {
+              kode_provinsi: true,
+              nama_provinsi: true,
+              kode_kabupaten: true,
+              nama_kabupaten: true,
             },
-            {
-              akun: {
-                registrasiList: {
-                  dpd: { contains: resolvedProvName, mode: "insensitive" },
-                },
-              },
-            },
-          ],
+          });
+          const match =
+            masterRows.find((m) => {
+              if (normalizeRegencyName(m.nama_kabupaten) !== targetReg) return false;
+              if (!targetProv) return true;
+              return normalizeProvinceName(m.nama_provinsi) === targetProv;
+            }) ??
+            masterRows.find((m) => normalizeRegencyName(m.nama_kabupaten) === targetReg);
+          if (match?.kode_kabupaten) {
+            effectiveKodeKab = match.kode_kabupaten;
+          }
+        }
+      }
+
+      if (effectiveKodeKab) {
+        const matchedUuids = await getAnggotaUuidsByWilayah({
+          kodeProvinsi: trimmedKodeProv || undefined,
+          kodeKabupaten: effectiveKodeKab,
         });
+        if (matchedUuids.length > 0) {
+          orConditions.push({ uuid: { in: matchedUuids } });
+        }
+        orConditions.push(
+          { akun: { is: { registrasiList: { is: { kode_kabupaten: effectiveKodeKab } } } } },
+          { cabang: { is: { dpcRef: { is: { kode_kabupaten: effectiveKodeKab } } } } },
+        );
+      }
+
+      if (trimmedDpc) {
+        const coreReg = normalizeRegencyName(trimmedDpc);
+        orConditions.push(
+          { kotaDomisili: { equals: trimmedDpc, mode: "insensitive" } },
+          { akun: { is: { registrasiList: { is: { dpc: { equals: trimmedDpc, mode: "insensitive" } } } } } },
+          { cabang: { is: { kabupatenKota: { equals: trimmedDpc, mode: "insensitive" } } } },
+          { cabang: { is: { dpcRef: { is: { dpc: { equals: trimmedDpc, mode: "insensitive" } } } } } },
+        );
+        if (coreReg && coreReg.length >= 3) {
+          orConditions.push(
+            { kotaDomisili: { contains: coreReg, mode: "insensitive" } },
+            { akun: { is: { registrasiList: { is: { dpc: { contains: coreReg, mode: "insensitive" } } } } } },
+            { cabang: { is: { kabupatenKota: { contains: coreReg, mode: "insensitive" } } } },
+          );
+        }
+      }
+
+      if (orConditions.length > 0) {
+        andConditions.push({ OR: orConditions });
+      } else {
+        andConditions.push({ uuid: { in: [] } });
+      }
+    } else if (trimmedKodeProv || trimmedProv) {
+      const orConditions: any[] = [];
+      let effectiveKodeProv = trimmedKodeProv;
+
+      if (!effectiveKodeProv && trimmedProv) {
+        const targetProv = normalizeProvinceName(trimmedProv);
+        if (targetProv) {
+          const masterProvs = await prisma.dataMasterWilayah.findMany({
+            distinct: ["kode_provinsi"],
+            select: { kode_provinsi: true, nama_provinsi: true },
+          });
+          const match = masterProvs.find(
+            (m) => normalizeProvinceName(m.nama_provinsi) === targetProv,
+          );
+          if (match?.kode_provinsi) {
+            effectiveKodeProv = match.kode_provinsi;
+          }
+        }
+      }
+
+      if (effectiveKodeProv) {
+        const matchedUuids = await getAnggotaUuidsByWilayah({
+          kodeProvinsi: effectiveKodeProv,
+        });
+        if (matchedUuids.length > 0) {
+          orConditions.push({ uuid: { in: matchedUuids } });
+        }
+        orConditions.push(
+          { akun: { is: { registrasiList: { is: { kode_provinsi: effectiveKodeProv } } } } },
+          { cabang: { is: { dpdRef: { is: { kodeProvinsi: effectiveKodeProv } } } } },
+          { cabang: { is: { dpcRef: { is: { kode_provinsi: effectiveKodeProv } } } } },
+        );
+      }
+
+      if (trimmedProv) {
+        orConditions.push(
+          { provinsi: { contains: trimmedProv, mode: "insensitive" } },
+          { cabang: { is: { provinsi: { contains: trimmedProv, mode: "insensitive" } } } },
+          { akun: { is: { registrasiList: { is: { dpd: { contains: trimmedProv, mode: "insensitive" } } } } } },
+        );
+      }
+
+      if (orConditions.length > 0) {
+        andConditions.push({ OR: orConditions });
+      } else {
+        andConditions.push({ uuid: { in: [] } });
       }
     }
 

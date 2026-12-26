@@ -1,6 +1,10 @@
 import prisma from "../config/prisma";
 import { RequestScope } from "../middlewares/scope.middleware";
 import { CreateDpdDpcInput, UpdateDpdDpcInput } from "../validators/dpdDpc.schema";
+import {
+  deactivateCabangForWilayah,
+  ensureCabangForDpc,
+} from "./cabangSync.service";
 
 const httpError = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
@@ -88,7 +92,12 @@ export const getDpdDpcList = async (
       orderBy: { updated_at: "desc" },
       include: {
         cabang: {
-          select: { uuid: true, namaCabang: true },
+          select: {
+            uuid: true,
+            namaCabang: true,
+            isProfileComplete: true,
+            statusCabang: true,
+          },
         },
       },
     }),
@@ -102,7 +111,12 @@ export const getDpdDpcById = async (scope: RequestScope, id: number) => {
     where: { AND: [{ id, deleted_at: null }, await getScopeWhere(scope)] },
     include: {
       cabang: {
-        select: { uuid: true, namaCabang: true },
+        select: {
+          uuid: true,
+          namaCabang: true,
+          isProfileComplete: true,
+          statusCabang: true,
+        },
       },
     },
   });
@@ -112,13 +126,29 @@ export const createDpdDpc = async (data: CreateDpdDpcInput, actorUuid?: string) 
   const wilayah = await getWilayahKabupaten(data.kode_kabupaten);
   await cekKodeKabupatenTersedia(data.kode_kabupaten);
 
-  return await prisma.dpdDpc.create({
-    data: {
-      ...data,
-      ...wilayah,
-      created_by: actorUuid,
-      updated_by: actorUuid,
-    },
+  return await prisma.$transaction(async (tx) => {
+    const created = await tx.dpdDpc.create({
+      data: {
+        ...data,
+        ...wilayah,
+        created_by: actorUuid,
+        updated_by: actorUuid,
+      },
+    });
+    await ensureCabangForDpc(tx, created, actorUuid);
+    return tx.dpdDpc.findUniqueOrThrow({
+      where: { id: created.id },
+      include: {
+        cabang: {
+          select: {
+            uuid: true,
+            namaCabang: true,
+            isProfileComplete: true,
+            statusCabang: true,
+          },
+        },
+      },
+    });
   });
 };
 
@@ -141,13 +171,29 @@ export const updateDpdDpc = async (
     await cekKodeKabupatenTersedia(data.kode_kabupaten, id);
   }
 
-  return await prisma.dpdDpc.update({
-    where: { id },
-    data: {
-      ...data,
-      ...wilayah,
-      updated_by: actorUuid,
-    },
+  return await prisma.$transaction(async (tx) => {
+    const updated = await tx.dpdDpc.update({
+      where: { id },
+      data: {
+        ...data,
+        ...wilayah,
+        updated_by: actorUuid,
+      },
+    });
+    await ensureCabangForDpc(tx, updated, actorUuid);
+    return tx.dpdDpc.findUniqueOrThrow({
+      where: { id: updated.id },
+      include: {
+        cabang: {
+          select: {
+            uuid: true,
+            namaCabang: true,
+            isProfileComplete: true,
+            statusCabang: true,
+          },
+        },
+      },
+    });
   });
 };
 
@@ -155,11 +201,15 @@ export const softDeleteDpdDpc = async (id: number, actorUuid?: string) => {
   const existing = await prisma.dpdDpc.findFirst({ where: { id, deleted_at: null } });
   if (!existing) throw httpError(404, "Data DPC tidak ditemukan");
 
-  return await prisma.dpdDpc.update({
-    where: { id },
-    data: {
-      deleted_at: new Date(),
-      deleted_by: actorUuid,
-    },
+  return await prisma.$transaction(async (tx) => {
+    const deleted = await tx.dpdDpc.update({
+      where: { id },
+      data: {
+        deleted_at: new Date(),
+        deleted_by: actorUuid,
+      },
+    });
+    await deactivateCabangForWilayah(tx, { dpcId: id }, actorUuid);
+    return deleted;
   });
 };

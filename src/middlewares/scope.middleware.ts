@@ -45,7 +45,10 @@ export const scope = async (
 
     const isSuperAdmin = permissions.includes("MANAGE_ALL_CABANG");
     const isAdmin =
-      user?.isFromAdmin === true || isSuperAdmin || hasAdminRole;
+      user?.isFromAdmin === true ||
+      isSuperAdmin ||
+      hasAdminRole ||
+      permissions.length > 0;
 
     let kodeProvinsi: string | null = null;
     let kodeKabupaten: string | null = null;

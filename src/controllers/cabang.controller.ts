@@ -6,34 +6,59 @@ import {
   assertCanReadCabangItem,
   assertCanWriteCabangItem,
 } from "../middlewares/scope.middleware";
+import { computeIsProfileComplete } from "../services/cabangSync.service";
+
+function normalizeNullableString(val: unknown): string | null | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  const trimmed = String(val).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 export const getCabang = async (req: Request, res: Response) => {
   try {
-    const { search, currentPage, pageSize, fixed } = req.query as any;
+    const {
+      search,
+      currentPage,
+      pageSize,
+      fixed,
+      mode,
+      profileStatus,
+      includeLegacy,
+    } = req.query as any;
 
     const scope = req.scope;
+    const isDropdownMode = String(mode || "").toLowerCase() === "dropdown";
 
     const page = Number(currentPage) || 1;
-    const size = Number(pageSize) || 10;
+    const size = Number(pageSize) || (isDropdownMode ? 500 : 10);
     const skip = (page - 1) * size;
 
-    const whereCondition: any = {};
+    const andConditions: any[] = [];
 
     ////////////////////////////////////////////////////
     // SEARCH
     ////////////////////////////////////////////////////
     if (search) {
-      whereCondition.OR = [
-        { namaCabang: { contains: search, mode: "insensitive" } },
-        { alamat: { contains: search, mode: "insensitive" } },
-        { kabupatenKota: { contains: search, mode: "insensitive" } },
-        { provinsi: { contains: search, mode: "insensitive" } },
-        { wilayah: { contains: search, mode: "insensitive" } },
-      ];
+      andConditions.push({
+        OR: [
+          { namaCabang: { contains: search, mode: "insensitive" } },
+          { alamat: { contains: search, mode: "insensitive" } },
+          { kabupatenKota: { contains: search, mode: "insensitive" } },
+          { provinsi: { contains: search, mode: "insensitive" } },
+          { wilayah: { contains: search, mode: "insensitive" } },
+        ],
+      });
     }
 
     if (req.query.isCabang !== undefined) {
-      whereCondition.isCabang = req.query.isCabang === "true";
+      andConditions.push({ isCabang: req.query.isCabang === "true" });
+    }
+
+    if (profileStatus === "complete") {
+      andConditions.push({ isProfileComplete: true });
+    } else if (profileStatus === "incomplete") {
+      andConditions.push({ isProfileComplete: false });
     }
 
     const includeAll = fixed?.toLowerCase() === "all";
@@ -43,19 +68,95 @@ export const getCabang = async (req: Request, res: Response) => {
     ////////////////////////////////////////////////////
 
     if (!scope?.isAdmin) {
-      // PUBLIC
-      whereCondition.statusCabang = "ACTIVE";
+      // PUBLIC: hanya cabang aktif yang profil publiknya sudah dilengkapi
+      andConditions.push({ statusCabang: "ACTIVE" });
+      if (req.query.includeIncomplete !== "true") {
+        andConditions.push({ isProfileComplete: true });
+      }
     } else {
       // 🛠 ADMIN (DPP > DPD > DPC)
       const scopeWhere = buildCabangHierarchyWhere(scope);
       if (scopeWhere) {
-        whereCondition.AND = [scopeWhere];
+        andConditions.push(scopeWhere);
       }
 
       // default tetap hanya ACTIVE kecuali fixed=all
       if (!includeAll) {
-        whereCondition.statusCabang = "ACTIVE";
+        andConditions.push({ statusCabang: "ACTIVE" });
       }
+
+      // Di mode dropdown, tampilkan daftar bersih (DPP Pusat + DPD + DPC tertaut) tanpa duplikat seed lama
+      if (isDropdownMode && includeLegacy !== "true") {
+        andConditions.push({
+          OR: [
+            { isCabang: false },
+            { dpdId: { not: null } },
+            { dpcId: { not: null } },
+          ],
+        });
+      }
+    }
+
+    const whereCondition: any =
+      andConditions.length > 0 ? { AND: andConditions } : {};
+
+    ////////////////////////////////////////////////////
+    // FAST PATH: DROPDOWN MODE (proyeksi ringan < 40ms)
+    ////////////////////////////////////////////////////
+    if (isDropdownMode) {
+      const [total, rows] = await Promise.all([
+        prisma.cabang.count({ where: whereCondition }),
+        prisma.cabang.findMany({
+          where: whereCondition,
+          select: {
+            uuid: true,
+            namaCabang: true,
+            email: true,
+            provinsi: true,
+            kabupatenKota: true,
+            statusCabang: true,
+            isCabang: true,
+            isProfileComplete: true,
+            dpdId: true,
+            dpcId: true,
+            dpdRef: {
+              select: { id: true, kodeProvinsi: true, dpd: true },
+            },
+            dpcRef: {
+              select: {
+                id: true,
+                kode_provinsi: true,
+                kode_kabupaten: true,
+                dpc: true,
+                dpd: true,
+              },
+            },
+          },
+          skip,
+          take: size,
+        }),
+      ]);
+
+      // Urutkan: DPP Pusat (isCabang: false) -> DPD A-Z -> DPC A-Z
+      const tierRank = (c: (typeof rows)[number]) => {
+        if (!c.isCabang) return 0;
+        if (c.dpdId) return 1;
+        if (c.dpcId) return 2;
+        return 3;
+      };
+
+      const sorted = [...rows].sort((a, b) => {
+        const diff = tierRank(a) - tierRank(b);
+        if (diff !== 0) return diff;
+        return (a.namaCabang || "").localeCompare(b.namaCabang || "", "id");
+      });
+
+      return res.status(200).json(
+        ApiResponse.success({
+          result: sorted,
+          pagination: { currentPage: page, pageSize: size, total },
+        }),
+      );
     }
 
     ////////////////////////////////////////////////////
@@ -65,6 +166,16 @@ export const getCabang = async (req: Request, res: Response) => {
     const cabang = await prisma.cabang.findMany({
       where: whereCondition,
       include: {
+        dpdRef: { select: { id: true, kodeProvinsi: true, dpd: true } },
+        dpcRef: {
+          select: {
+            id: true,
+            kode_provinsi: true,
+            kode_kabupaten: true,
+            dpc: true,
+            dpd: true,
+          },
+        },
         misi: {
           select: {
             uuid: true,
@@ -315,9 +426,21 @@ export const createCabang = async (req: Request, res: Response) => {
       for (const item of payload) {
         const { misi = [], ...cabangData } = item;
 
+        const normalizedData = {
+          ...cabangData,
+          email: normalizeNullableString(cabangData.email) ?? null,
+          noWa: normalizeNullableString(cabangData.noWa) ?? null,
+          deskripsiCabang: normalizeNullableString(cabangData.deskripsiCabang) ?? null,
+          visi: normalizeNullableString(cabangData.visi) ?? null,
+          instagram: normalizeNullableString(cabangData.instagram) ?? null,
+          facebook: normalizeNullableString(cabangData.facebook) ?? null,
+          youtube: normalizeNullableString(cabangData.youtube) ?? null,
+        };
+
         const cabang = await tx.cabang.create({
           data: {
-            ...cabangData,
+            ...normalizedData,
+            isProfileComplete: computeIsProfileComplete(normalizedData),
             endTimeCountdown: cabangData.endTimeCountdown
               ? new Date(cabangData.endTimeCountdown)
               : null,
@@ -399,10 +522,41 @@ export const updateCabang = async (req: Request, res: Response) => {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.cabang.findUnique({
+        where: { uuid },
+        select: { deskripsiCabang: true, visi: true },
+      });
+
+      const normalizedUpdate: Record<string, any> = { ...otherData };
+      for (const key of [
+        "email",
+        "noWa",
+        "deskripsiCabang",
+        "visi",
+        "instagram",
+        "facebook",
+        "youtube",
+      ]) {
+        if (key in normalizedUpdate) {
+          normalizedUpdate[key] = normalizeNullableString(normalizedUpdate[key]);
+        }
+      }
+
+      const effectiveDeskripsi =
+        "deskripsiCabang" in normalizedUpdate
+          ? normalizedUpdate.deskripsiCabang
+          : current?.deskripsiCabang;
+      const effectiveVisi =
+        "visi" in normalizedUpdate ? normalizedUpdate.visi : current?.visi;
+
       const cabang = await tx.cabang.update({
         where: { uuid },
         data: {
-          ...otherData,
+          ...normalizedUpdate,
+          isProfileComplete: computeIsProfileComplete({
+            deskripsiCabang: effectiveDeskripsi,
+            visi: effectiveVisi,
+          }),
 
           ...(otherData.endTimeCountdown !== undefined && {
             endTimeCountdown: otherData.endTimeCountdown

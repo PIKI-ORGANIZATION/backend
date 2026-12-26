@@ -1,6 +1,10 @@
 import prisma from "../config/prisma";
 import { RequestScope } from "../middlewares/scope.middleware";
 import { CreateDpdInput, UpdateDpdInput } from "../validators/dpd.schema";
+import {
+  deactivateCabangForWilayah,
+  ensureCabangForDpd,
+} from "./cabangSync.service";
 
 const httpError = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
@@ -67,7 +71,12 @@ export const getDpdList = async (
       orderBy: { createdAt: "desc" },
       include: {
         cabang: {
-          select: { uuid: true, namaCabang: true },
+          select: {
+            uuid: true,
+            namaCabang: true,
+            isProfileComplete: true,
+            statusCabang: true,
+          },
         },
       },
     }),
@@ -81,7 +90,12 @@ export const getDpdById = async (scope: RequestScope, id: string) => {
     where: { AND: [{ id, deletedAt: null }, getScopeWhere(scope)] },
     include: {
       cabang: {
-        select: { uuid: true, namaCabang: true },
+        select: {
+          uuid: true,
+          namaCabang: true,
+          isProfileComplete: true,
+          statusCabang: true,
+        },
       },
     },
   });
@@ -91,13 +105,29 @@ export const createDpd = async (data: CreateDpdInput, actorUuid?: string) => {
   const dpd = await getNamaProvinsi(data.kodeProvinsi);
   await cekKodeProvinsiTersedia(data.kodeProvinsi);
 
-  return await prisma.dpd.create({
-    data: {
-      ...data,
-      dpd,
-      createdBy: actorUuid,
-      updatedBy: actorUuid,
-    },
+  return await prisma.$transaction(async (tx) => {
+    const created = await tx.dpd.create({
+      data: {
+        ...data,
+        dpd,
+        createdBy: actorUuid,
+        updatedBy: actorUuid,
+      },
+    });
+    await ensureCabangForDpd(tx, created, actorUuid);
+    return tx.dpd.findUniqueOrThrow({
+      where: { id: created.id },
+      include: {
+        cabang: {
+          select: {
+            uuid: true,
+            namaCabang: true,
+            isProfileComplete: true,
+            statusCabang: true,
+          },
+        },
+      },
+    });
   });
 };
 
@@ -116,13 +146,29 @@ export const updateDpd = async (
     await cekKodeProvinsiTersedia(data.kodeProvinsi, id);
   }
 
-  return await prisma.dpd.update({
-    where: { id },
-    data: {
-      ...data,
-      ...(dpd && { dpd }),
-      updatedBy: actorUuid,
-    },
+  return await prisma.$transaction(async (tx) => {
+    const updated = await tx.dpd.update({
+      where: { id },
+      data: {
+        ...data,
+        ...(dpd && { dpd }),
+        updatedBy: actorUuid,
+      },
+    });
+    await ensureCabangForDpd(tx, updated, actorUuid);
+    return tx.dpd.findUniqueOrThrow({
+      where: { id: updated.id },
+      include: {
+        cabang: {
+          select: {
+            uuid: true,
+            namaCabang: true,
+            isProfileComplete: true,
+            statusCabang: true,
+          },
+        },
+      },
+    });
   });
 };
 
@@ -130,11 +176,15 @@ export const softDeleteDpd = async (id: string, actorUuid?: string) => {
   const existing = await prisma.dpd.findFirst({ where: { id, deletedAt: null } });
   if (!existing) throw httpError(404, "Data DPD tidak ditemukan");
 
-  return await prisma.dpd.update({
-    where: { id },
-    data: {
-      deletedAt: new Date(),
-      deletedBy: actorUuid,
-    },
+  return await prisma.$transaction(async (tx) => {
+    const deleted = await tx.dpd.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        deletedBy: actorUuid,
+      },
+    });
+    await deactivateCabangForWilayah(tx, { dpdId: id }, actorUuid);
+    return deleted;
   });
 };
