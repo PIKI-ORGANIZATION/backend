@@ -125,6 +125,11 @@ export const getRegistrasiByIdHandler = async (
             message: "Data registrasi di luar wilayah DPD Anda",
           });
         }
+      } else {
+        return res.status(403).json({
+          success: false,
+          message: "Akun admin Anda belum terhubung ke wilayah DPD/DPC",
+        });
       }
     }
 
@@ -134,6 +139,30 @@ export const getRegistrasiByIdHandler = async (
   }
 };
 
+const ALLOWED_REGISTRASI_UPDATE_FIELDS = [
+  "namaLengkap",
+  "namaPanggilan",
+  "tempatLahir",
+  "tanggalLahir",
+  "jenisKelamin",
+  "noWhatsapp",
+  "alamatKtp",
+  "alamatDomisili",
+  "provinsi",
+  "kabupatenKota",
+  "kecamatan",
+  "kelurahan",
+  "pendidikanTerakhir",
+  "bidangStudi",
+  "pekerjaan",
+  "instansi",
+  "jabatanPekerjaan",
+  "minatBidangPelayanan",
+  "gerejaAsal",
+  "sinode",
+  "catatanVerifikasi",
+] as const;
+
 export const updateRegistrasiHandler = async (
   req: Request,
   res: Response,
@@ -141,7 +170,57 @@ export const updateRegistrasiHandler = async (
 ) => {
   try {
     const id = req.params.id as string;
-    const updated = await registrasiService.updateRegistrasi(id, req.body);
+    const scope = req.scope;
+
+    const existing = await registrasiService.getRegistrasiById(id);
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: "Data registrasi tidak ditemukan",
+      });
+    }
+
+    if (scope && !scope.isSuperAdmin) {
+      if (scope.tingkat === "DPC") {
+        if (!scope.kodeKabupaten || existing.kode_kabupaten !== scope.kodeKabupaten) {
+          return res.status(403).json({
+            success: false,
+            message: "Data registrasi di luar wilayah DPC Anda",
+          });
+        }
+      } else if (scope.tingkat === "DPD") {
+        if (!scope.kodeProvinsi || existing.kode_provinsi !== scope.kodeProvinsi) {
+          return res.status(403).json({
+            success: false,
+            message: "Data registrasi di luar wilayah DPD Anda",
+          });
+        }
+      } else {
+        return res.status(403).json({
+          success: false,
+          message: "Akun admin Anda belum terhubung ke wilayah DPD/DPC",
+        });
+      }
+    }
+
+    const sanitizedPayload: Record<string, unknown> = {};
+    for (const key of ALLOWED_REGISTRASI_UPDATE_FIELDS) {
+      if (req.body?.[key] !== undefined) {
+        sanitizedPayload[key] =
+          key === "tanggalLahir" && req.body[key]
+            ? new Date(req.body[key])
+            : req.body[key];
+      }
+    }
+
+    if (Object.keys(sanitizedPayload).length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Tidak ada field valid yang diperbarui",
+      });
+    }
+
+    const updated = await registrasiService.updateRegistrasi(id, sanitizedPayload);
     res.json({
       success: true,
       message: "Data registrasi berhasil diperbarui",

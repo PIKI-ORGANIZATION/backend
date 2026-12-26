@@ -56,46 +56,41 @@ const baseCabangSchema = z.object({
   ////////////////////////////////////////////////////
   // HOME HERO SECTION
   ////////////////////////////////////////////////////
-  urlBannerImg: z.string().url().optional().nullable(),
+  urlBannerImg: z.preprocess(emptyToNull, z.string().url().nullable().optional()),
 
-  titleHomeHero: z.string().trim().optional().nullable(),
+  titleHomeHero: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
-  headlineHomeHero: z.string().trim().optional().nullable(),
+  headlineHomeHero: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
   ////////////////////////////////////////////////////
   // COUNTDOWN
   ////////////////////////////////////////////////////
   isCountdownActive: z.boolean().optional(),
 
-  endTimeCountdown: z.coerce.date().optional().nullable(),
+  endTimeCountdown: z.preprocess(emptyToNull, z.coerce.date().nullable().optional()),
 
-  keteranganCountdown: z.string().trim().optional().nullable(),
+  keteranganCountdown: z.preprocess(emptyToNull, z.string().trim().nullable().optional()),
 
   ////////////////////////////////////////////////////
   // KETUA CABANG
   ////////////////////////////////////////////////////
-  ketuaUuid: z.string().uuid().nullable().optional(),
+  ketuaUuid: z.preprocess(emptyToNull, z.string().uuid().nullable().optional()),
 
   ////////////////////////////////////////////////////
   // TAUTAN WILAYAH (isi salah satu: dpdId = cabang DPD, dpcId = cabang DPC)
   ////////////////////////////////////////////////////
-  dpdId: z.string().uuid().nullable().optional(),
+  dpdId: z.preprocess(emptyToNull, z.string().uuid().nullable().optional()),
 
-  dpcId: z.coerce.number().int().positive().nullable().optional(),
+  dpcId: z.preprocess(emptyToNull, z.coerce.number().int().positive().nullable().optional()),
 });
 
 ////////////////////////////////////////////////////
 // CREATE
 ////////////////////////////////////////////////////
-export const createCabangSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseCabangSchema).min(1).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseCabangSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createCabangSchema = z.union([
+  baseCabangSchema,
+  z.array(baseCabangSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

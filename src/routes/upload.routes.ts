@@ -1,13 +1,62 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
 import sharp from 'sharp';
+import jwt from 'jsonwebtoken';
+import rateLimit from 'express-rate-limit';
 import { authenticate } from '../middlewares/auth.middleware';
 import { authorize } from '../middlewares/authorize.middleware';
 
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
+
+const IMAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+
+const BUKTI_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'application/pdf': '.pdf',
+};
+
+const publicUploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: { error: 'Terlalu banyak percobaan unggah berkas. Coba lagi nanti.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+function verifyPublicUpdateToken(req: Request, res: Response, next: NextFunction) {
+  const token = req.query.token as string;
+  if (!token) {
+    res.status(401).json({ error: 'Token diperlukan' });
+    return;
+  }
+
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    res.status(500).json({ error: 'JWT_SECRET is not configured' });
+    return;
+  }
+
+  try {
+    const decoded = jwt.verify(token, secret) as { type?: string };
+    if (decoded.type !== 'anggota_public_update') {
+      res.status(401).json({ error: 'Token tidak valid' });
+      return;
+    }
+    next();
+  } catch {
+    res.status(401).json({ error: 'Token tidak valid atau sudah kedaluwarsa' });
+  }
+}
 
 // Ensure upload directory exists
 if (!fs.existsSync(UPLOAD_DIR)) {
@@ -19,7 +68,7 @@ const storage = multer.diskStorage({
     cb(null, UPLOAD_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname);
+    const ext = IMAGE_MIME_TO_EXT[file.mimetype] || '.jpg';
     const hash = crypto.randomBytes(12).toString('hex');
     cb(null, `${Date.now()}-${hash}${ext}`);
   },
@@ -95,33 +144,8 @@ router.post('/', authenticate, upload.single('file'), async (req: Request, res: 
   }
 });
 
-// Public upload — validates JWT token from query string instead of auth header
-router.post('/public', upload.single('file'), async (req: Request, res: Response) => {
-  const jwt = require('jsonwebtoken');
-  const token = req.query.token as string;
-
-  if (!token) {
-    res.status(401).json({ error: 'Token diperlukan' });
-    return;
-  }
-
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    res.status(500).json({ error: 'JWT_SECRET is not configured' });
-    return;
-  }
-
-  try {
-    const decoded = jwt.verify(token, secret);
-    if (decoded.type !== 'anggota_public_update') {
-      res.status(401).json({ error: 'Token tidak valid' });
-      return;
-    }
-  } catch {
-    res.status(401).json({ error: 'Token tidak valid atau sudah kedaluwarsa' });
-    return;
-  }
-
+// Public upload — validates JWT token BEFORE writing file to disk
+router.post('/public', publicUploadLimiter, verifyPublicUpdateToken, upload.single('file'), async (req: Request, res: Response) => {
   if (!req.file) {
     res.status(400).json({ error: 'No file uploaded' });
     return;
@@ -144,7 +168,7 @@ router.post('/public', upload.single('file'), async (req: Request, res: Response
   }
 });
 
-// Public upload for bukti transfer — no authentication required
+// Public upload for bukti transfer — rate limited & safe extension from validated MIME
 const buktiTransferStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     const dir = path.resolve(UPLOAD_DIR, 'bukti-transfer');
@@ -152,7 +176,7 @@ const buktiTransferStorage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname);
+    const ext = BUKTI_MIME_TO_EXT[file.mimetype] || '.jpg';
     const hash = crypto.randomBytes(12).toString('hex');
     cb(null, `${Date.now()}-${hash}${ext}`);
   },
@@ -171,7 +195,7 @@ const buktiTransferUpload = multer({
   },
 });
 
-router.post('/bukti-transfer', buktiTransferUpload.single('file'), (req: Request, res: Response) => {
+router.post('/bukti-transfer', publicUploadLimiter, buktiTransferUpload.single('file'), (req: Request, res: Response) => {
   if (!req.file) {
     res.status(400).json({ error: 'No file uploaded' });
     return;

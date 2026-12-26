@@ -56,15 +56,10 @@ const baseStrukturOrganisasiSchema = z.object({
 ////////////////////////////////////////////////////
 // CREATE
 ////////////////////////////////////////////////////
-export const createStrukturOrganisasiSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseStrukturOrganisasiSchema).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseStrukturOrganisasiSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createStrukturOrganisasiSchema = z.union([
+  baseStrukturOrganisasiSchema,
+  z.array(baseStrukturOrganisasiSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

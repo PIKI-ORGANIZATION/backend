@@ -23,7 +23,26 @@ import {
 
 const router = Router();
 
-const pengelola = [authenticate, scope, authorize("MANAGE_ALL_CABANG", "AGENDA_MANAGE")];
+const canRead = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "AGENDA_MANAGE", "AGENDA_READ", "AGENDA_CREATE", "AGENDA_UPDATE", "AGENDA_DELETE"),
+];
+const canCreate = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "AGENDA_MANAGE", "AGENDA_CREATE"),
+];
+const canUpdate = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "AGENDA_MANAGE", "AGENDA_UPDATE"),
+];
+const canDelete = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "AGENDA_MANAGE", "AGENDA_DELETE"),
+];
 const validUuid = validate(uuidParamSchema, "params");
 
 // Publik: agenda PUBLISHED. Parameter: search, waktu=mendatang|berlangsung|selesai, statusAgenda, jenisKegiatan,
@@ -34,17 +53,17 @@ router.get("/", optionalAuthenticate, scope, getAgenda);
 // Publik: detail agenda
 router.get("/slug/:slug", validate(slugParamSchema, "params"), getAgendaBySlug);
 
-// CMS: DPP (MANAGE_ALL_CABANG) atau role dengan AGENDA_MANAGE (ADMIN_CABANG, KETUA_CABANG)
-router.get("/:uuid", ...pengelola, validUuid, getAgendaById);
+// CMS: DPP (MANAGE_ALL_CABANG) atau role dengan izin AGENDA_*
+router.get("/:uuid", ...canRead, validUuid, getAgendaById);
 
-router.post("/", ...pengelola, validate(createAgendaSchema), createAgenda);
+router.post("/", ...canCreate, validate(createAgendaSchema), createAgenda);
 
-router.post("/:uuid/update", ...pengelola, validUuid, validate(updateAgendaSchema), updateAgenda);
+router.post("/:uuid/update", ...canUpdate, validUuid, validate(updateAgendaSchema), updateAgenda);
 
-router.post("/:uuid/toggle-status", ...pengelola, validUuid, toggleStatusAgenda);
+router.post("/:uuid/toggle-status", ...canUpdate, validUuid, toggleStatusAgenda);
 
-router.post("/:uuid/archive", ...pengelola, validUuid, archiveAgenda);
+router.post("/:uuid/archive", ...canUpdate, validUuid, archiveAgenda);
 
-router.post("/:uuid/delete", ...pengelola, validUuid, deleteAgenda);
+router.post("/:uuid/delete", ...canDelete, validUuid, deleteAgenda);
 
 export default router;

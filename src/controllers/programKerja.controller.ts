@@ -238,26 +238,29 @@ export const createProgramKerja = async (req: Request, res: Response) => {
     const user = req.user!;
     const data: CreateProgramKerjaInput[] = Array.isArray(req.body) ? req.body : [req.body];
 
-    const created = [];
-    for (const item of data) {
-      const { cabangUuid: bodyCabangUuid, slug, statusPublikasi, ...rest } = item;
-      const cabangUuid = resolveCreateCabangUuid(req.scope, bodyCabangUuid);
-      await assertRelasiProgram(cabangUuid, rest.periodeUuid, rest.bidangUuid);
+    const created = await prisma.$transaction(async (tx) => {
+      const rows = [];
+      for (const item of data) {
+        const { cabangUuid: bodyCabangUuid, slug, statusPublikasi, ...rest } = item;
+        const cabangUuid = resolveCreateCabangUuid(req.scope, bodyCabangUuid);
+        await assertRelasiProgram(cabangUuid, rest.periodeUuid, rest.bidangUuid);
 
-      const finalStatus = statusPublikasi ?? "DRAFT";
-      created.push(
-        await prisma.programKerja.create({
-          data: {
-            ...rest,
-            slug: await uniqueSlug(slug || rest.namaProgram, slugTerpakai()),
-            statusPublikasi: finalStatus,
-            cabangUuid,
-            ...(finalStatus === "PUBLISHED" && { published_at: new Date(), published_by: user.sub }),
-            insert_by: user.sub,
-          },
-        })
-      );
-    }
+        const finalStatus = statusPublikasi ?? "DRAFT";
+        rows.push(
+          await tx.programKerja.create({
+            data: {
+              ...rest,
+              slug: await uniqueSlug(slug || rest.namaProgram, slugTerpakai()),
+              statusPublikasi: finalStatus,
+              cabangUuid,
+              ...(finalStatus === "PUBLISHED" && { published_at: new Date(), published_by: user.sub }),
+              insert_by: user.sub,
+            },
+          })
+        );
+      }
+      return rows;
+    });
 
     await clearProgramCache();
 

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import {
+  detectRegencyType,
   invalidateWilayahStatsCache,
   normalizeProvinceName,
   normalizeRegencyName,
@@ -55,7 +56,6 @@ export async function ensureCabangForDpd(
       where: { uuid: existing.uuid },
       data: {
         provinsi: provName,
-        statusCabang: "ACTIVE",
         ...(actorUuid ? { update_by: actorUuid } : {}),
       },
     });
@@ -105,7 +105,6 @@ export async function ensureCabangForDpc(
       data: {
         provinsi: provName,
         kabupatenKota: dpcName,
-        statusCabang: "ACTIVE",
         ...(actorUuid ? { update_by: actorUuid } : {}),
       },
     });
@@ -211,13 +210,32 @@ export async function syncAllWilayahToCabang(): Promise<SyncWilayahSummary> {
     let nextKodeKab = row.kode_kabupaten;
 
     if (targetReg) {
+      const targetType = detectRegencyType(row.dpc);
+      const targetCompact = targetReg.replace(/\s+/g, "");
+
+      const isNameMatch = (mNama: string | null) => {
+        const mReg = normalizeRegencyName(mNama);
+        if (!mReg) return false;
+        return mReg === targetReg || mReg.replace(/\s+/g, "") === targetCompact;
+      };
+
+      const isProvMatch = (mProv: string | null) =>
+        !targetProv || normalizeProvinceName(mProv) === targetProv;
+
+      const isTypeMatch = (mNama: string | null) =>
+        !targetType || detectRegencyType(mNama) === targetType;
+
       const regMatch =
-        masterRows.find((m) => {
-          if (normalizeRegencyName(m.nama_kabupaten) !== targetReg) return false;
-          if (!targetProv) return true;
-          return normalizeProvinceName(m.nama_provinsi) === targetProv;
-        }) ??
-        masterRows.find((m) => normalizeRegencyName(m.nama_kabupaten) === targetReg);
+        masterRows.find(
+          (m) => isNameMatch(m.nama_kabupaten) && isProvMatch(m.nama_provinsi) && isTypeMatch(m.nama_kabupaten),
+        ) ??
+        masterRows.find(
+          (m) => isNameMatch(m.nama_kabupaten) && isProvMatch(m.nama_provinsi),
+        ) ??
+        masterRows.find(
+          (m) => isNameMatch(m.nama_kabupaten) && isTypeMatch(m.nama_kabupaten),
+        ) ??
+        masterRows.find((m) => isNameMatch(m.nama_kabupaten));
 
       if (regMatch) {
         if (!nextKodeProv && regMatch.kode_provinsi) {

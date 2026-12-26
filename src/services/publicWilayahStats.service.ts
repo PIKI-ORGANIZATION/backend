@@ -97,14 +97,50 @@ export function normalizeProvinceName(raw?: string | null): string {
   return s;
 }
 
+export function detectRegencyType(
+  raw?: string | null,
+): "kota" | "kabupaten" | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase().replace(/^dpc\s+/i, "");
+  if (/^kota(\s|$|\.)/i.test(s)) return "kota";
+  if (/^kab(upaten|\.)?(\s|$)/i.test(s)) return "kabupaten";
+  return null;
+}
+
+const REGENCY_ALIASES: Record<string, string> = {
+  "humbang hasudutan": "humbang hasundutan",
+  mentawai: "kepulauan mentawai",
+  "pekan baru": "pekanbaru",
+  tanggerang: "tangerang",
+  "tanggerang selatan": "tangerang selatan",
+  "gunung kidul": "gunungkidul",
+  "jakarta utara dan kepulauan seribu": "jakarta utara",
+  "labuhan batu": "labuhanbatu",
+  mandailing: "mandailing natal",
+  "tanjung balai": "tanjungbalai",
+  "maluku tenggara-kota tual": "maluku tenggara",
+  morotai: "pulau morotai",
+  padangsidempuan: "padangsidimpuan",
+  sitaro: "kep siau tagulandang biaro",
+  "kepulauan sitaro": "kep siau tagulandang biaro",
+  "siau tagulandang biaro": "kep siau tagulandang biaro",
+  sangihe: "kepulauan sangihe",
+  talaud: "kepulauan talaud",
+};
+
 export function normalizeRegencyName(raw?: string | null): string {
   if (!raw) return "";
-  return raw
+  let s = raw
     .toLowerCase()
-    .replace(/^(dpc|kabupaten|kab\.?|kota\s+adm\.?|kota\s+administrasi|kota)\s+/i, "")
+    .replace(/^(dpc|kabupaten\s+administrasi|kabupaten\s+adm\.?|kabupaten|kab\.?|kota\s+adm\.?|kota\s+administrasi|kota)\s+/i, "")
     .replace(/\./g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+  if (REGENCY_ALIASES[s]) {
+    s = REGENCY_ALIASES[s];
+  }
+  return s;
 }
 
 export function invalidateWilayahStatsCache(): void {
@@ -137,6 +173,10 @@ async function computeWilayahStats(
       },
     }),
     prisma.anggota.findMany({
+      where: {
+        isApprovedByDPC: true,
+        isApprovedByDPP: true,
+      },
       select: {
         uuid: true,
         provinsi: true,

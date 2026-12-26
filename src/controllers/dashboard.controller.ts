@@ -11,31 +11,31 @@ export const getDashboardStats = async (req: Request, res: Response) => {
   try {
     const scope = req.scope;
 
-    // Default filters
-    const scopeCondition = await buildAnggotaScopeWhere(scope);
-    const anggotaWhere: any = scopeCondition ? { ...scopeCondition } : {};
-    const newsWhere: any = {};
-    const pendingWhere: any = {};
-
     if (!scope?.isAdmin) {
-      // Public / Member level scope (if they ever hit this endpoint)
-      pendingWhere.isApprovedByDPC = false; // dummy for public
-    } else {
-      if (!scope.isSuperAdmin) {
-        // ADMIN_CABANG
-        newsWhere.cabangUuid = scope.cabangId;
-        
-        pendingWhere.isApprovedByDPC = false;
-        pendingWhere.cabangUuid = scope.cabangId;
-      } else {
-        // SUPER_ADMIN (DPP)
-        // All branches for counts, but pending approvals for DPP means approved by DPP = false
-        pendingWhere.isApprovedByDPP = false;
-      }
+      return res.status(403).json({
+        success: false,
+        message: "Akses statistik dashboard khusus untuk administrator.",
+      });
     }
 
+    const scopeCondition = await buildAnggotaScopeWhere(scope);
+    const anggotaWhere: any = scopeCondition ? { ...scopeCondition } : {};
+
     const cabangScope = buildCabangRelationScopeWhere(scope);
-    const cmsWhere: any = cabangScope ? { deleted_at: null, AND: [cabangScope] } : { deleted_at: null };
+    const newsWhere: any = cabangScope ? { AND: [cabangScope] } : {};
+
+    const pendingWhere: any = scope.isSuperAdmin
+      ? { isApprovedByDPP: false }
+      : {
+          AND: [
+            ...(scopeCondition ? [scopeCondition] : []),
+            { isApprovedByDPC: false },
+          ],
+        };
+
+    const cmsWhere: any = cabangScope
+      ? { deleted_at: null, AND: [cabangScope] }
+      : { deleted_at: null };
 
     const [
       totalAnggota,

@@ -23,7 +23,26 @@ import {
 
 const router = Router();
 
-const pengelola = [authenticate, scope, authorize("MANAGE_ALL_CABANG", "PROGRAM_MANAGE")];
+const canRead = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "PROGRAM_MANAGE", "PROGRAM_READ", "PROGRAM_CREATE", "PROGRAM_UPDATE", "PROGRAM_DELETE"),
+];
+const canCreate = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "PROGRAM_MANAGE", "PROGRAM_CREATE"),
+];
+const canUpdate = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "PROGRAM_MANAGE", "PROGRAM_UPDATE"),
+];
+const canDelete = [
+  authenticate,
+  scope,
+  authorize("MANAGE_ALL_CABANG", "PROGRAM_MANAGE", "PROGRAM_DELETE"),
+];
 const validUuid = validate(uuidParamSchema, "params");
 
 // Publik: program PUBLISHED. Parameter: search, tahun, statusProgram, cabangUuid (atau "pusat"), periodeUuid, bidangUuid, currentPage, pageSize
@@ -33,17 +52,17 @@ router.get("/", optionalAuthenticate, scope, getProgramKerja);
 // Publik: detail program + agenda terkait
 router.get("/slug/:slug", validate(slugParamSchema, "params"), getProgramKerjaBySlug);
 
-// CMS: DPP (MANAGE_ALL_CABANG) atau role dengan PROGRAM_MANAGE (ADMIN_CABANG, KETUA_CABANG)
-router.get("/:uuid", ...pengelola, validUuid, getProgramKerjaById);
+// CMS: DPP (MANAGE_ALL_CABANG) atau role dengan izin PROGRAM_*
+router.get("/:uuid", ...canRead, validUuid, getProgramKerjaById);
 
-router.post("/", ...pengelola, validate(createProgramKerjaSchema), createProgramKerja);
+router.post("/", ...canCreate, validate(createProgramKerjaSchema), createProgramKerja);
 
-router.post("/:uuid/update", ...pengelola, validUuid, validate(updateProgramKerjaSchema), updateProgramKerja);
+router.post("/:uuid/update", ...canUpdate, validUuid, validate(updateProgramKerjaSchema), updateProgramKerja);
 
-router.post("/:uuid/toggle-status", ...pengelola, validUuid, toggleStatusProgramKerja);
+router.post("/:uuid/toggle-status", ...canUpdate, validUuid, toggleStatusProgramKerja);
 
-router.post("/:uuid/archive", ...pengelola, validUuid, archiveProgramKerja);
+router.post("/:uuid/archive", ...canUpdate, validUuid, archiveProgramKerja);
 
-router.post("/:uuid/delete", ...pengelola, validUuid, deleteProgramKerja);
+router.post("/:uuid/delete", ...canDelete, validUuid, deleteProgramKerja);
 
 export default router;

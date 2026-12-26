@@ -115,7 +115,7 @@ export const getPageSettingById = async (
   res: Response
 ) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
 
     const data = await prisma.pageSetting.findUnique({
       where: { uuid },
@@ -149,7 +149,7 @@ export const getPageSettingByKey = async (
   res: Response
 ) => {
   try {
-    const { key } = req.params;
+    const key = String(req.params.key);
 
     const data = await prisma.pageSetting.findUnique({
       where: { key },
@@ -267,7 +267,7 @@ export const updatePageSetting = async (
   res: Response
 ) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     const user = req.user!;
 
     const updated = await prisma.pageSetting.update({
@@ -308,7 +308,7 @@ export const deletePageSetting = async (
   res: Response
 ) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
 
     await prisma.pageSetting.delete({
       where: { uuid },

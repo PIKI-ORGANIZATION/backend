@@ -70,99 +70,116 @@ export const getTeam = async (req: Request, res: Response, next: NextFunction) =
   }
 };
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizePreviewUrl(rawUrl: string, baseUrl: string): { pathOnly: string; fullUrl: string } {
+  const trimmed = String(rawUrl || '/').trim();
+  const baseOrigin = new URL(baseUrl).origin;
+
+  // Izinkan path relatif aman ("/...") — tolak protocol-relative "//..."
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return { pathOnly: trimmed, fullUrl: `${baseOrigin}${trimmed}` };
+  }
+
+  // Jika URL absolut, pastikan origin cocok dengan host resmi (cegah open redirect & javascript: XSS)
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.origin === baseOrigin
+    ) {
+      const pathOnly = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      return { pathOnly, fullUrl: `${baseOrigin}${pathOnly}` };
+    }
+  } catch {
+    // Fallback ke root
+  }
+
+  return { pathOnly: '/', fullUrl: `${baseOrigin}/` };
+}
+
 export const getBotPreview = async (req: Request, res: Response) => {
   try {
-    const rawUrl = req.query.url as string || '/';
-    
-    let title = "DPP GMKI";
-    let description = "Website Resmi Pengurus Nasional Perkumpulan Anggota (DPP) GMKI.";
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '/';
 
-    // Paksa HTTPS di production agar WhatsApp mau men-download gambar
-    const host = req.headers['x-forwarded-host'] || req.get('host') || 'anggotagmki.com';
-    const isLocal = host.includes('localhost') || host.includes('127.0.0.1');
-    const protocol = isLocal ? 'http' : 'https';
-    
-    const baseUrl = `${protocol}://${host}`;
+    let title = 'DPP PIKI';
+    let description =
+      'Website Resmi Dewan Pimpinan Pusat Persatuan Inteligensia Kristen Indonesia (DPP PIKI).';
+
+    const frontendUrl = process.env.FRONTEND_URL || 'https://dpp-piki.org';
+    const baseUrl = frontendUrl.replace(/\/+$/, '');
     let image = `${baseUrl}/logo.png`;
-    
-    // Pastikan og:url absolute
-    const fullUrl = rawUrl.startsWith('http') ? rawUrl : `${baseUrl}${rawUrl}`;
 
-    if (rawUrl) {
-      if (rawUrl.includes('/news/')) {
-        const slug = rawUrl.split('/news/')[1]?.split('/')[0];
-        if (slug) {
-          const news = await prisma.newsUtama.findUnique({ where: { slug } });
-          if (news) {
-            title = news.judul;
-            const plainKonten = news.konten ? news.konten.replace(/<[^>]+>/g, "").substring(0, 160) : "";
-            description = news.ringkasan || plainKonten || description;
-            if (news.url_thumbnail_img) {
-                let thumbUrl = news.url_thumbnail_img;
-                if (thumbUrl.startsWith('http')) {
-                    thumbUrl = thumbUrl.replace(/^http:\/\//i, 'https://');
-                } else {
-                    thumbUrl = `${baseUrl}/${thumbUrl.replace(/^\/?/, '')}`;
-                }
-                image = thumbUrl;
+    const { pathOnly, fullUrl } = sanitizePreviewUrl(rawUrl, baseUrl);
+
+    if (pathOnly.includes('/news/') || pathOnly.includes('/berita/')) {
+      const marker = pathOnly.includes('/berita/') ? '/berita/' : '/news/';
+      const slug = pathOnly.split(marker)[1]?.split(/[/?#]/)[0];
+      if (slug) {
+        const news = await prisma.newsUtama.findFirst({
+          where: { slug, statusNewsUtama: 'PUBLISHED' },
+        });
+        if (news) {
+          title = news.judul;
+          const plainKonten = news.konten
+            ? news.konten.replace(/<[^>]+>/g, '').substring(0, 160)
+            : '';
+          description = news.ringkasan || plainKonten || description;
+          if (news.url_thumbnail_img) {
+            let thumbUrl = news.url_thumbnail_img;
+            if (/^https?:\/\//i.test(thumbUrl)) {
+              thumbUrl = thumbUrl.replace(/^http:\/\//i, 'https://');
+            } else {
+              thumbUrl = `${baseUrl}/${thumbUrl.replace(/^\/+/, '')}`;
             }
-          }
-        }
-      } else if (rawUrl.includes('/grit-institute/')) {
-        const id = rawUrl.split('/grit-institute/')[1]?.split('/')[0];
-        if (id) {
-          const kelas: any = null; // await prisma.kelas.findUnique({ where: { uuid: id } });
-          if (kelas) {
-            title = kelas.namaKelas;
-            const plainKonten = kelas.deskripsiKelas ? kelas.deskripsiKelas.replace(/<[^>]+>/g, "").substring(0, 160) : "";
-            description = plainKonten || description;
-            if (kelas.thumbnail) {
-                let thumbUrl = kelas.thumbnail;
-                if (thumbUrl.startsWith('http')) {
-                    thumbUrl = thumbUrl.replace(/^http:\/\//i, 'https://');
-                } else {
-                    thumbUrl = `${baseUrl}/${thumbUrl.replace(/^\/?/, '')}`;
-                }
-                image = thumbUrl;
-            }
+            image = thumbUrl;
           }
         }
       }
     }
 
-    const safeTitle = title.replace(/"/g, '&quot;');
-    const safeDesc = description.replace(/"/g, '&quot;').replace(/\n/g, ' ').replace(/\r/g, '');
+    const safeTitle = escapeHtml(title);
+    const safeDesc = escapeHtml(description.replace(/[\r\n]+/g, ' '));
+    const safeFullUrl = escapeHtml(fullUrl);
+    const safeImage = escapeHtml(image);
+    const safeImageHttps = escapeHtml(image.replace(/^http:\/\//i, 'https://'));
+    const jsRedirectTarget = JSON.stringify(fullUrl).replace(/</g, '\\u003c');
 
-    const html = `
-    <!DOCTYPE html>
-    <html lang="id">
-    <head>
-      <meta charset="UTF-8">
-      <title>${safeTitle}</title>
-      <meta name="description" content="${safeDesc}">
-      <meta property="og:site_name" content="DPP GMKI">
-      <meta property="og:type" content="article">
-      <meta property="og:url" content="${fullUrl}">
-      <meta property="og:title" content="${safeTitle}">
-      <meta property="og:description" content="${safeDesc}">
-      <meta property="og:image" content="${image}">
-      <meta property="og:image:secure_url" content="${image.replace(/^http:\/\//i, 'https://')}">
-      <meta property="og:image:width" content="1200">
-      <meta property="og:image:height" content="630">
-      <meta property="og:image:type" content="${image.endsWith('.webp') ? 'image/webp' : image.endsWith('.png') ? 'image/png' : 'image/jpeg'}">
-      <meta name="twitter:card" content="summary_large_image">
-      <meta name="twitter:title" content="${safeTitle}">
-      <meta name="twitter:description" content="${safeDesc}">
-      <meta name="twitter:image" content="${image}">
-    </head>
-    <body>
-      <p>Redirecting to <a href="${fullUrl}">${fullUrl}</a>...</p>
-      <script>window.location.replace("${fullUrl}");</script>
-    </body>
-    </html>
-    `;
-    res.send(html);
-  } catch (error) {
-    res.status(500).send("Internal Server Error");
+    const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>${safeTitle}</title>
+  <meta name="description" content="${safeDesc}">
+  <meta property="og:site_name" content="DPP PIKI">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="${safeFullUrl}">
+  <meta property="og:title" content="${safeTitle}">
+  <meta property="og:description" content="${safeDesc}">
+  <meta property="og:image" content="${safeImage}">
+  <meta property="og:image:secure_url" content="${safeImageHttps}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="${image.endsWith('.webp') ? 'image/webp' : image.endsWith('.png') ? 'image/png' : 'image/jpeg'}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${safeTitle}">
+  <meta name="twitter:description" content="${safeDesc}">
+  <meta name="twitter:image" content="${safeImage}">
+</head>
+<body>
+  <p>Redirecting to <a href="${safeFullUrl}">${safeFullUrl}</a>...</p>
+  <script>window.location.replace(${jsRedirectTarget});</script>
+</body>
+</html>`;
+    res.type('html').send(html);
+  } catch {
+    res.status(500).send('Internal Server Error');
   }
 };

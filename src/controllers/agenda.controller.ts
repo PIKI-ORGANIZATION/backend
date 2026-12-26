@@ -241,26 +241,29 @@ export const createAgenda = async (req: Request, res: Response) => {
     const user = req.user!;
     const data: CreateAgendaInput[] = Array.isArray(req.body) ? req.body : [req.body];
 
-    const created = [];
-    for (const item of data) {
-      const { cabangUuid: bodyCabangUuid, slug, statusPublikasi, ...rest } = item;
-      const cabangUuid = resolveCreateCabangUuid(req.scope, bodyCabangUuid);
-      await assertProgramAgenda(cabangUuid, rest.programUuid);
+    const created = await prisma.$transaction(async (tx) => {
+      const rows = [];
+      for (const item of data) {
+        const { cabangUuid: bodyCabangUuid, slug, statusPublikasi, ...rest } = item;
+        const cabangUuid = resolveCreateCabangUuid(req.scope, bodyCabangUuid);
+        await assertProgramAgenda(cabangUuid, rest.programUuid);
 
-      const finalStatus = statusPublikasi ?? "DRAFT";
-      created.push(
-        await prisma.agendaKegiatan.create({
-          data: {
-            ...rest,
-            slug: await uniqueSlug(slug || rest.namaAgenda, slugTerpakai()),
-            statusPublikasi: finalStatus,
-            cabangUuid,
-            ...(finalStatus === "PUBLISHED" && { published_at: new Date(), published_by: user.sub }),
-            insert_by: user.sub,
-          },
-        })
-      );
-    }
+        const finalStatus = statusPublikasi ?? "DRAFT";
+        rows.push(
+          await tx.agendaKegiatan.create({
+            data: {
+              ...rest,
+              slug: await uniqueSlug(slug || rest.namaAgenda, slugTerpakai()),
+              statusPublikasi: finalStatus,
+              cabangUuid,
+              ...(finalStatus === "PUBLISHED" && { published_at: new Date(), published_by: user.sub }),
+              insert_by: user.sub,
+            },
+          })
+        );
+      }
+      return rows;
+    });
 
     await clearAgendaCache();
 

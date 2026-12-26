@@ -1,7 +1,16 @@
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import * as QRCode from "qrcode";
+import sharp from "sharp";
 import fs from "fs";
 import path from "path";
+
+function computeKtaExpiryLabel(tglAktivasiKta?: Date | string | null): string {
+  const baseDate = tglAktivasiKta ? new Date(tglAktivasiKta) : new Date();
+  const baseYear = Number.isNaN(baseDate.getTime())
+    ? new Date().getFullYear()
+    : baseDate.getFullYear();
+  return `31 DESEMBER ${baseYear + 5}`;
+}
 
 export class KtaService {
   /**
@@ -15,6 +24,7 @@ export class KtaService {
       cabang: string;
       profileImg?: string;
       uuid: string;
+      tglAktivasiKta?: Date | string | null;
     },
   ): Promise<Uint8Array> {
     try {
@@ -96,23 +106,37 @@ export class KtaService {
             cleanPath = cleanPath.substring(1);
           }
 
-          let photoPath = path.join(process.cwd(), cleanPath);
+          const uploadsRoot = path.resolve(process.cwd(), "uploads");
+          const publicRoot = path.resolve(process.cwd(), "public");
+          const candidateA = path.resolve(process.cwd(), cleanPath);
+          const candidateB = path.resolve(publicRoot, cleanPath);
 
-          if (!fs.existsSync(photoPath)) {
-            // maybe it is relative to public?
-            photoPath = path.join(process.cwd(), "public", cleanPath);
+          const isWithinSafeDir = (target: string) =>
+            target.startsWith(`${uploadsRoot}${path.sep}`) ||
+            target.startsWith(`${publicRoot}${path.sep}`);
+
+          let photoPath: string | null = null;
+          if (isWithinSafeDir(candidateA) && fs.existsSync(candidateA)) {
+            photoPath = candidateA;
+          } else if (isWithinSafeDir(candidateB) && fs.existsSync(candidateB)) {
+            photoPath = candidateB;
           }
 
-          if (fs.existsSync(photoPath)) {
+          if (photoPath) {
             const photoBytes = fs.readFileSync(photoPath);
-            if (photoPath.toLowerCase().endsWith(".png")) {
+            const lowerPath = photoPath.toLowerCase();
+            if (lowerPath.endsWith(".png")) {
               profileImage = await doc.embedPng(photoBytes);
-            } else {
+            } else if (lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg")) {
               profileImage = await doc.embedJpg(photoBytes);
+            } else {
+              // Konversi otomatis WebP/GIF/format lain ke JPEG agar pdf-lib dapat menyematkannya
+              const convertedJpeg = await sharp(photoBytes)
+                .flatten({ background: { r: 255, g: 255, b: 255 } })
+                .jpeg({ quality: 90 })
+                .toBuffer();
+              profileImage = await doc.embedJpg(convertedJpeg);
             }
-            console.log("[KTA SERVICE] Successfully embedded profile photo.");
-          } else {
-            console.log("[KTA SERVICE] Photo file not found on disk.");
           }
         } catch (err) {
           console.error("[KTA SERVICE] Failed to embed profile photo", err);
@@ -125,6 +149,7 @@ export class KtaService {
       const drawColor = rgb(1, 1, 1); // Putih
       // Label color: #f6efb0
       const labelColor = rgb(246 / 255, 239 / 255, 176 / 255);
+      const expDate = computeKtaExpiryLabel(userData.tglAktivasiKta);
 
       if (templateId === 1) {
         // VERTICAL LAYOUT (KTA 1)
@@ -174,7 +199,6 @@ export class KtaService {
           color: labelColor,
         });
 
-        const expDate = "31 DESEMBER 2026";
         page1.drawText(expDate, {
           x: rightMargin - helveticaFont.widthOfTextAtSize(expDate, 43),
           y: height * 0.43,
@@ -276,7 +300,7 @@ export class KtaService {
           color: labelColor,
         });
 
-        page1.drawText("31 DESEMBER 2026", {
+        page1.drawText(expDate, {
           x: startX,
           y: height * 0.185,
           size: 53,

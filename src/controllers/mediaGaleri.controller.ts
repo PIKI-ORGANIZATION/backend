@@ -1,13 +1,27 @@
 import { Request, Response } from "express";
 import { prisma } from "../config/prisma";
 import { ApiResponse } from "../utils/apiResponse";
+import {
+  assertCanReadCabangItem,
+  assertCanWriteCabangItem,
+} from "../middlewares/scope.middleware";
 
 ////////////////////////////////////////////////////
 // GET MEDIA BY ALBUM
 ////////////////////////////////////////////////////
 export const getMediaByAlbum = async (req: Request, res: Response) => {
   try {
-    const { albumUuid } = req.params;
+    const albumUuid = String(req.params.albumUuid);
+
+    const album = await prisma.albumGaleri.findUnique({
+      where: { uuid: albumUuid },
+      select: { uuid: true, cabangUuid: true },
+    });
+    if (!album) {
+      return res.status(404).json({ message: "Album galeri tidak ditemukan" });
+    }
+
+    await assertCanReadCabangItem(req.scope, album.cabangUuid, "album galeri");
 
     const data = await prisma.mediaGaleri.findMany({
       where: { albumUuid },
@@ -16,7 +30,7 @@ export const getMediaByAlbum = async (req: Request, res: Response) => {
 
     return res.status(200).json(ApiResponse.success(data));
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    res.status(error?.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -29,26 +43,28 @@ export const createMediaGaleri = async (req: Request, res: Response) => {
     const data = Array.isArray(req.body) ? req.body : [req.body];
 
     ////////////////////////////////////////////////////
-    // VALIDASI ALBUM
+    // VALIDASI ALBUM + SCOPE CABANG
     ////////////////////////////////////////////////////
-    const albumUuids = [...new Set(data.map((d) => d.albumUuid))];
+    const albumUuids = [...new Set(data.map((d) => String(d.albumUuid)))];
 
     const albums = await prisma.albumGaleri.findMany({
       where: { uuid: { in: albumUuids } },
-      select: { uuid: true },
+      select: { uuid: true, cabangUuid: true },
     });
 
     const foundUuids = albums.map((a) => a.uuid);
 
-    const notFound = albumUuids.filter(
-      (uuid) => !foundUuids.includes(uuid)
-    );
+    const notFound = albumUuids.filter((uuid) => !foundUuids.includes(uuid));
 
     if (notFound.length > 0) {
       return res.status(400).json({
         message: "Beberapa album tidak ditemukan",
         invalidAlbumUuids: notFound,
       });
+    }
+
+    for (const album of albums) {
+      assertCanWriteCabangItem(req.scope, album.cabangUuid, "album galeri");
     }
 
     ////////////////////////////////////////////////////
@@ -78,7 +94,7 @@ export const createMediaGaleri = async (req: Request, res: Response) => {
         select: { urutan: true },
       });
 
-      let start = lastMedia?.urutan ?? -1;
+      const start = lastMedia?.urutan ?? -1;
 
       items.forEach((item, index) => {
         finalData.push({
@@ -102,7 +118,7 @@ export const createMediaGaleri = async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    res.status(error?.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -111,8 +127,22 @@ export const createMediaGaleri = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 export const updateMediaGaleri = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     const user = req.user!;
+
+    const existing = await prisma.mediaGaleri.findUnique({
+      where: { uuid },
+      include: { album: { select: { cabangUuid: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Media galeri tidak ditemukan" });
+    }
+
+    assertCanWriteCabangItem(
+      req.scope,
+      existing.album?.cabangUuid ?? null,
+      "media galeri",
+    );
 
     const updated = await prisma.mediaGaleri.update({
       where: { uuid },
@@ -129,7 +159,7 @@ export const updateMediaGaleri = async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    res.status(error?.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -138,7 +168,21 @@ export const updateMediaGaleri = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 export const deleteMediaGaleri = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
+
+    const existing = await prisma.mediaGaleri.findUnique({
+      where: { uuid },
+      include: { album: { select: { cabangUuid: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Media galeri tidak ditemukan" });
+    }
+
+    assertCanWriteCabangItem(
+      req.scope,
+      existing.album?.cabangUuid ?? null,
+      "media galeri",
+    );
 
     await prisma.mediaGaleri.delete({
       where: { uuid },
@@ -150,6 +194,6 @@ export const deleteMediaGaleri = async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    res.status(error?.statusCode || 500).json({ message: error.message });
   }
 };

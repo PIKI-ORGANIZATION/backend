@@ -109,6 +109,18 @@ export const getRoleByName = async (req: Request, res: Response) => {
   }
 };
 
+async function includesManageAllCabang(permissionUuids: string[]): Promise<boolean> {
+  if (!permissionUuids.length) return false;
+  const hit = await prisma.permission.findFirst({
+    where: {
+      uuid: { in: permissionUuids },
+      namaPermission: "MANAGE_ALL_CABANG",
+    },
+    select: { uuid: true },
+  });
+  return Boolean(hit);
+}
+
 // POST /roles
 export const createRole = async (req: Request, res: Response) => {
   try {
@@ -120,6 +132,16 @@ export const createRole = async (req: Request, res: Response) => {
 
     if (!normalizedName) {
       return res.status(400).json({ message: "Nama role wajib diisi" });
+    }
+
+    if (
+      !req.scope?.isSuperAdmin &&
+      Array.isArray(permissionUuids) &&
+      (await includesManageAllCabang(permissionUuids))
+    ) {
+      return res.status(403).json({
+        message: "Hanya Super Admin (DPP) yang dapat menyematkan izin Akses Nasional (MANAGE_ALL_CABANG).",
+      });
     }
 
     const duplicate = await prisma.role.findUnique({
@@ -174,13 +196,40 @@ export const updateRole = async (req: Request, res: Response) => {
 
     const existing = await prisma.role.findUnique({
       where: { uuid },
-      include: { _count: { select: { akuns: true } } },
+      include: {
+        akuns: { select: { akunUuid: true } },
+        permissions: {
+          include: { permission: { select: { namaPermission: true } } },
+        },
+        _count: { select: { akuns: true } },
+      },
     });
     if (!existing) {
       return res.status(404).json({ message: "Role tidak ditemukan" });
     }
 
     const isSuperAdminRole = existing.namaRole === "SUPER_ADMIN";
+    const isUserSystemRole = existing.namaRole === "USER";
+    const roleHasNationalScope = existing.permissions.some(
+      (pr) => pr.permission.namaPermission === "MANAGE_ALL_CABANG",
+    );
+
+    if (!req.scope?.isSuperAdmin) {
+      if (roleHasNationalScope || isSuperAdminRole) {
+        return res.status(403).json({
+          message: "Hanya Super Admin (DPP) yang dapat mengubah role dengan Akses Nasional.",
+        });
+      }
+      if (
+        Array.isArray(permissionUuids) &&
+        (await includesManageAllCabang(permissionUuids))
+      ) {
+        return res.status(403).json({
+          message: "Hanya Super Admin (DPP) yang dapat menyematkan izin Akses Nasional (MANAGE_ALL_CABANG).",
+        });
+      }
+    }
+
     if (isSuperAdminRole) {
       if (status === "INACTIVE") {
         return res.status(400).json({
@@ -195,6 +244,19 @@ export const updateRole = async (req: Request, res: Response) => {
       if (Array.isArray(permissionUuids)) {
         return res.status(400).json({
           message: "Hak akses role sistem SUPER_ADMIN dikunci untuk keamanan sistem.",
+        });
+      }
+    }
+
+    if (isUserSystemRole) {
+      if (status === "INACTIVE") {
+        return res.status(400).json({
+          message: "Role dasar Anggota (USER) tidak dapat dinonaktifkan karena dibutuhkan proses registrasi.",
+        });
+      }
+      if (nama && String(nama).trim().toUpperCase().replace(/\s+/g, "_") !== "USER") {
+        return res.status(400).json({
+          message: "Nama role dasar Anggota (USER) tidak dapat diubah.",
         });
       }
     }
@@ -251,6 +313,25 @@ export const updateRole = async (req: Request, res: Response) => {
         include: withPermissions,
       });
     });
+
+    // Cabut sesi aktif akun terdampak agar perubahan hak akses langsung berlaku
+    if (Array.isArray(permissionUuids) || status) {
+      const affectedAkunUuids = Array.from(
+        new Set(existing.akuns.map((a) => a.akunUuid)),
+      );
+      if (affectedAkunUuids.length > 0) {
+        await Promise.all(
+          affectedAkunUuids.map((akunUuid) =>
+            revokeAllUserSessions(akunUuid).catch((err) => {
+              console.error(
+                `Gagal memperbarui sesi akun ${akunUuid} setelah update role:`,
+                err,
+              );
+            }),
+          ),
+        );
+      }
+    }
 
     res.json(flattenPermissions(role));
   } catch (error) {
@@ -329,6 +410,9 @@ export const deleteRole = async (req: Request, res: Response) => {
       where: { uuid },
       include: {
         akuns: { select: { akunUuid: true } },
+        permissions: {
+          include: { permission: { select: { namaPermission: true } } },
+        },
       },
     });
     if (!existing) {
@@ -337,6 +421,21 @@ export const deleteRole = async (req: Request, res: Response) => {
     if (existing.namaRole === "SUPER_ADMIN") {
       return res.status(400).json({
         message: "Role sistem SUPER_ADMIN tidak dapat dinonaktifkan.",
+      });
+    }
+    if (existing.namaRole === "USER") {
+      return res.status(400).json({
+        message: "Role dasar Anggota (USER) tidak dapat dinonaktifkan.",
+      });
+    }
+    if (
+      !req.scope?.isSuperAdmin &&
+      existing.permissions.some(
+        (pr) => pr.permission.namaPermission === "MANAGE_ALL_CABANG",
+      )
+    ) {
+      return res.status(403).json({
+        message: "Hanya Super Admin (DPP) yang dapat menonaktifkan role dengan Akses Nasional.",
       });
     }
 

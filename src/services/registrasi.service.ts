@@ -1,12 +1,15 @@
+import crypto from "crypto";
 import { prisma } from "../config/prisma";
 import bcrypt from "bcrypt";
 import { SumberPendaftaran } from "@prisma/client";
+import { env } from "../config/env";
 import { RequestScope } from "../middlewares/scope.middleware";
 import {
   generateSafeNoKta,
   generateUniqueUsername,
 } from "./memberOnboarding.service";
 import {
+  invalidateWilayahStatsCache,
   normalizeProvinceName,
   normalizeRegencyName,
 } from "./publicWilayahStats.service";
@@ -238,22 +241,44 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
   // Kirim Notifikasi Email di background tanpa await agar respons API instan
   sendRegistrasiSubmitEmail(data.email, data.namaLengkap, "").catch(err => console.error(err));
 
-  // Kirim ke Superadmin selalu (ambil otomatis dari database)
-  prisma.akunRole.findMany({
-    where: { role: { namaRole: { in: ["SUPER_ADMIN", "SUPERADMIN", "Superadmin", "Super Admin"] } } },
-    include: { akun: true }
-  }).then(superadmins => {
-    for (const sa of superadmins) {
-      if (sa.akun && sa.akun.email) {
-        sendNotifikasiPendaftarBaru(
-          sa.akun.email,
-          sa.akun.username || "Superadmin",
-          data.namaLengkap,
-          `${process.env.FRONTEND_URL || 'http://localhost:3000'}/dashboard/verifikasi`
-        ).catch(err => console.error(err));
+  const frontendBase = env.FRONTEND_URL.replace(/\/+$/, "");
+
+  // Kirim ke admin tingkat Nasional (berdasarkan izin MANAGE_ALL_CABANG, bukan hardcode nama role)
+  prisma.akun
+    .findMany({
+      where: {
+        statusAkun: "ACTIVE",
+        roles: {
+          some: {
+            role: {
+              statusRole: "ACTIVE",
+              permissions: {
+                some: {
+                  permission: {
+                    namaPermission: "MANAGE_ALL_CABANG",
+                    statusPermission: "ACTIVE",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      select: { email: true, username: true },
+    })
+    .then((superadmins) => {
+      for (const sa of superadmins) {
+        if (sa.email) {
+          sendNotifikasiPendaftarBaru(
+            sa.email,
+            sa.username || "Admin DPP",
+            data.namaLengkap,
+            `${frontendBase}/dashboard/verifikasi`,
+          ).catch((err) => console.error(err));
+        }
       }
-    }
-  }).catch(err => console.error(err));
+    })
+    .catch((err) => console.error(err));
 
   // Kirim ke admin DPC sesuai pilihan pendaftar
   cariAkunDpc(registrasi.kode_kabupaten).then(akunList => {
@@ -262,7 +287,7 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
         akun.email,
         akun.username || "Pengurus DPC",
         data.namaLengkap,
-        `${process.env.FRONTEND_URL || 'http://localhost:3000'}/dashboard/verifikasi`,
+        `${frontendBase}/dashboard/verifikasi`,
         namaWilayah(registrasi),
       ).catch(err => console.error(err));
     }
@@ -271,7 +296,12 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
   return registrasi;
 };
 
-const STATUS_BELUM_VERIFIKASI = ["PENDING_VERIFIKASI_DPC", "PENDING_VERIFIKASI_DPP", "BYPASSED_TO_DPD"];
+const STATUS_BELUM_VERIFIKASI = [
+  "PENDING_VERIFIKASI_DPC",
+  "PENDING_VERIFIKASI_DPD",
+  "PENDING_VERIFIKASI_DPP",
+  "BYPASSED_TO_DPD",
+];
 
 const namaWilayah = (reg: { dpc: string | null; dpd: string | null }) =>
   [reg.dpc, reg.dpd].filter(Boolean).join(", ") || undefined;
@@ -450,13 +480,14 @@ export const getRegistrasiList = async (params: {
   };
 
   // ROLE BASED / TERRITORIAL SCOPING
+  const EMPTY_UUID = "00000000-0000-0000-0000-000000000000";
   const scope = params.scope;
   if (scope && !scope.isSuperAdmin) {
     if (scope.tingkat === "DPC") {
       if (scope.kodeKabupaten) {
         where.kode_kabupaten = scope.kodeKabupaten;
       } else {
-        where.id = "none";
+        where.id = EMPTY_UUID;
       }
     } else if (scope.tingkat === "DPD") {
       if (scope.kodeProvinsi) {
@@ -467,8 +498,11 @@ export const getRegistrasiList = async (params: {
           where.AND = [...(where.AND || []), cond];
         }
       } else {
-        where.id = "none";
+        where.id = EMPTY_UUID;
       }
+    } else {
+      // Non-SuperAdmin tanpa tautan DPD/DPC tidak boleh melihat antrean nasional
+      where.id = EMPTY_UUID;
     }
   } else if (scope?.isSuperAdmin) {
     if (params.cabangUuid && params.cabangUuid !== "ALL") {
@@ -662,7 +696,25 @@ export const verifikasiRegistrasi = async (params: {
     isReject ? "REJECTED" : levelStatus;
 
   const isApproved = !isReject;
+  const alreadyApprovedStatuses = ["APPROVED_DPC", "APPROVED_DPD", "APPROVED_DPP"];
+  if (
+    isApproved &&
+    alreadyApprovedStatuses.includes(reg.statusVerifikasi) &&
+    reg.anggotaUuid &&
+    reg.akunUuid
+  ) {
+    const error: any = new Error(
+      "Pendaftaran ini sudah diverifikasi dan KTA sudah aktif.",
+    );
+    error.status = 409;
+    error.statusCode = 409;
+    throw error;
+  }
+
   const langkahNext = isApproved ? 5 : 2; // Langsung ke tahap 5 (KTA Aktif) jika di-approve
+  const previousStatusVerifikasi = reg.statusVerifikasi;
+  const previousStatusPembayaran = reg.statusPembayaran;
+  const previousLangkah = reg.langkahSekarang;
 
   const updated = await prisma.$transaction(async (tx) => {
     const updatedReg = await tx.registrasi.update({
@@ -703,18 +755,32 @@ export const verifikasiRegistrasi = async (params: {
     });
   }
 
-  // Jika disetujui, langsung jalankan proses aktivasi KTA otomatis
+  // Jika disetujui, langsung jalankan proses aktivasi KTA otomatis.
+  // Bila gagal, kembalikan status registrasi agar tidak macet APPROVED tanpa akun/KTA.
   if (isApproved) {
     try {
-      console.log(`Auto-Aktivasi KTA untuk registrasi ${params.id}...`);
       return await aktivasiKta({
         id: params.id,
         actorNama: params.actorNama || "System Auto-Aktivasi",
         actorUuid: params.verifikatorUuid,
       });
-    } catch (err) {
-      console.error("Gagal auto-aktivasi KTA:", err);
-      // Fallback return data jika auto-aktivasi gagal
+    } catch (err: any) {
+      await prisma.registrasi
+        .update({
+          where: { id: params.id },
+          data: {
+            statusVerifikasi: previousStatusVerifikasi,
+            statusPembayaran: previousStatusPembayaran,
+            langkahSekarang: previousLangkah,
+          },
+        })
+        .catch(() => null);
+      const activationErr: any = new Error(
+        err?.message || "Verifikasi dibatalkan karena aktivasi akun/KTA gagal.",
+      );
+      activationErr.status = err?.status || err?.statusCode || 409;
+      activationErr.statusCode = activationErr.status;
+      throw activationErr;
     }
   }
 
@@ -824,22 +890,27 @@ export const aktivasiKta = async (params: {
   const reg = await prisma.registrasi.findUnique({ where: { id: params.id } });
   if (!reg) throw new Error("Data registrasi tidak ditemukan");
 
-  // 1. Generate Password 8 Karakter Unik
+  // 1. Generate Password 10 Karakter Kriptografis Aman
   const generatePassword = () => {
-    const chars = "abcdefghijklmnopqrstuvwxyz";
-    const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    const nums = "0123456789";
-    const syms = "!@#$%^&*";
-    let pass = "";
-    pass += chars[Math.floor(Math.random() * chars.length)];
-    pass += upper[Math.floor(Math.random() * upper.length)];
-    pass += nums[Math.floor(Math.random() * nums.length)];
-    pass += syms[Math.floor(Math.random() * syms.length)];
-    const all = chars + upper + nums + syms;
-    for (let i = 0; i < 4; i++) {
-      pass += all[Math.floor(Math.random() * all.length)];
+    const lower = "abcdefghijkmnpqrstuvwxyz";
+    const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const nums = "23456789";
+    const syms = "@#$%&*!";
+    const all = lower + upper + nums + syms;
+    const chars = [
+      lower[crypto.randomInt(lower.length)],
+      upper[crypto.randomInt(upper.length)],
+      nums[crypto.randomInt(nums.length)],
+      syms[crypto.randomInt(syms.length)],
+    ];
+    for (let i = chars.length; i < 10; i++) {
+      chars.push(all[crypto.randomInt(all.length)]);
     }
-    return pass.split('').sort(() => 0.5 - Math.random()).join('');
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join("");
   };
 
   const plainPassword = generatePassword();
@@ -975,6 +1046,8 @@ export const aktivasiKta = async (params: {
 
     return res;
   });
+
+  invalidateWilayahStatsCache();
 
   sendRegistrasiAktivasiKtaEmail(
     reg.email, 

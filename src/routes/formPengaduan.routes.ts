@@ -70,6 +70,7 @@ router.post(
 router.post(
   "/:uuid/update",
   authenticate,
+  scope,
   authorize("PENGADUAN_UPDATE", "MANAGE_ALL_CABANG", "PENGADUAN_RESPOND"),
   validate(updateFormPengaduanSchema),
   updateFormPengaduan

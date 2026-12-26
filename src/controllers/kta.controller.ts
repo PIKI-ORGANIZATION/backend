@@ -25,12 +25,22 @@ export class KtaController {
         noKta = akun.anggota.noKta;
       }
 
+      const jwtCabangName =
+        typeof user.cabang === 'string'
+          ? user.cabang
+          : user.cabang?.namaCabang || null;
+
       const userData = {
         uuid: akun?.anggota?.uuid || user.sub || "preview-uuid",
         namaLengkap: akun?.anggota?.namaLengkap || user.username || "ANGGOTA PIKI",
         nomorAnggota: noKta,
-        cabang: akun?.anggota?.cabang?.namaCabang || akun?.anggota?.kotaDomisili || user.cabang?.namaCabang || "DPD PIKI",
+        cabang:
+          akun?.anggota?.cabang?.namaCabang ||
+          akun?.anggota?.kotaDomisili ||
+          jwtCabangName ||
+          "DPD PIKI",
         profileImg: akun?.anggota?.profileImg || undefined,
+        tglAktivasiKta: akun?.anggota?.tglAktivasiKta ?? null,
       };
 
       const pdfBytes = await KtaService.generateKtaPdf(templateId, userData);

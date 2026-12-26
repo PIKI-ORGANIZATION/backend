@@ -140,10 +140,7 @@ export async function fetchAkunForSession(akunUuid: string) {
 
 type SessionAkun = NonNullable<Awaited<ReturnType<typeof fetchAkunForSession>>>;
 
-export function buildAccessTokenPayload(
-  akun: SessionAkun,
-  options?: { isFromAdmin?: boolean },
-) {
+export function buildAccessTokenPayload(akun: SessionAkun) {
   const activeAkunRoles = akun.roles.filter(
     (ar) => ar.role.statusRole === "ACTIVE",
   );
@@ -163,11 +160,9 @@ export function buildAccessTokenPayload(
   const cabang = akun.cabang ?? akun.anggota?.cabang ?? null;
   const dpdId = akun.cabang?.dpdId ?? null;
   const dpcId = akun.cabang?.dpcId ?? null;
-  const hasAdminRole =
+  const isFromAdmin =
     roles.some((role) => !["USER", "MEMBER"].includes(role.toUpperCase())) ||
     permissions.length > 0;
-  const isFromAdmin =
-    options?.isFromAdmin !== undefined ? options.isFromAdmin : hasAdminRole;
 
   return {
     sub: akun.uuid,
@@ -289,9 +284,8 @@ export async function issueSession(params: {
   rememberMe: boolean;
   req: Request;
   res: Response;
-  isFromAdmin?: boolean;
 }): Promise<IssuedSessionResult> {
-  const { akun, rememberMe, req, res, isFromAdmin } = params;
+  const { akun, rememberMe, req, res } = params;
 
   const days = rememberMe
     ? env.REFRESH_TOKEN_REMEMBER_DAYS
@@ -320,7 +314,7 @@ export async function issueSession(params: {
     statusAkun: akun.statusAkun,
   });
 
-  const payload = buildAccessTokenPayload(akun, { isFromAdmin });
+  const payload = buildAccessTokenPayload(akun);
   return signAccessToken(payload);
 }
 
@@ -403,7 +397,7 @@ export async function rotateRefreshSession(
   const nextTokenHash = hashRefreshToken(nextRawToken);
   const now = new Date();
 
-  await prisma.$transaction(async (tx) => {
+  const rotated = await prisma.$transaction(async (tx) => {
     const created = await tx.refreshToken.create({
       data: {
         akunUuid: akun.uuid,
@@ -416,14 +410,39 @@ export async function rotateRefreshSession(
       },
     });
 
-    await tx.refreshToken.update({
-      where: { id: existing.id },
+    // Atomic conditional revoke untuk mencegah race condition pada request refresh paralel
+    const claimed = await tx.refreshToken.updateMany({
+      where: { id: existing.id, revokedAt: null },
       data: {
         revokedAt: now,
         replacedBy: created.id,
       },
     });
+
+    if (claimed.count === 0) {
+      await tx.refreshToken.update({
+        where: { id: created.id },
+        data: { revokedAt: now },
+      });
+      return false;
+    }
+
+    return true;
   });
+
+  if (!rotated) {
+    await prisma.refreshToken.updateMany({
+      where: { familyId: existing.familyId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    await revokeAllUserSessions(existing.akunUuid);
+    clearRefreshCookie(res);
+    throw new AuthSessionError(
+      401,
+      "Terdeteksi penggunaan ulang sesi. Semua sesi telah dicabut demi keamanan, silakan masuk kembali.",
+      "REFRESH_REUSE_DETECTED",
+    );
+  }
 
   setRefreshCookie(res, nextRawToken, nextExpiresAt);
   await cacheAccountSessionState(akun.uuid, {

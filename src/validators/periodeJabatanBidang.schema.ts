@@ -7,8 +7,8 @@ const strictNumber = (minVal?: number) => z.preprocess((val) => {
   }
   return val;
 }, minVal !== undefined 
-  ? z.number({ invalid_type_error: "Harus berupa angka" }).int({ message: "Harus berupa angka bulat" }).min(minVal, { message: `Minimal ${minVal}` })
-  : z.number({ invalid_type_error: "Harus berupa angka" }).int({ message: "Harus berupa angka bulat" }));
+  ? z.number({ error: "Harus berupa angka" }).int({ message: "Harus berupa angka bulat" }).min(minVal, { message: `Minimal ${minVal}` })
+  : z.number({ error: "Harus berupa angka" }).int({ message: "Harus berupa angka bulat" }));
 
 
 ////////////////////////////////////////////////////
@@ -42,15 +42,10 @@ const baseJabatanSchema = z.object({
   levelJabatan: strictNumber(0),
 });
 
-export const createJabatanSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseJabatanSchema).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseJabatanSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createJabatanSchema = z.union([
+  baseJabatanSchema,
+  z.array(baseJabatanSchema).min(1),
+]);
 
 export const updateJabatanSchema = baseJabatanSchema.partial();
 
@@ -61,15 +56,10 @@ const baseBidangSchema = z.object({
   namaBidang: z.string().min(2),
 });
 
-export const createBidangSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseBidangSchema).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseBidangSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createBidangSchema = z.union([
+  baseBidangSchema,
+  z.array(baseBidangSchema).min(1),
+]);
 
 export const updateBidangSchema = baseBidangSchema.partial();
 

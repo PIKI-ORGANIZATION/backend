@@ -36,15 +36,10 @@ const baseFAQSchema = z.object({
 ////////////////////////////////////////////////////
 // CREATE
 ////////////////////////////////////////////////////
-export const createFAQSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseFAQSchema).min(1).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseFAQSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createFAQSchema = z.union([
+  baseFAQSchema,
+  z.array(baseFAQSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

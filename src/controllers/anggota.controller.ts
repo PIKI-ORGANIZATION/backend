@@ -5,6 +5,7 @@ import { ApiResponse } from "../utils/apiResponse";
 import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
 import {
   getAnggotaUuidsByWilayah,
+  invalidateWilayahStatsCache,
   normalizeProvinceName,
   normalizeRegencyName,
 } from "../services/publicWilayahStats.service";
@@ -574,13 +575,25 @@ export const getAnggotaSearch = async (req: Request, res: Response) => {
     });
     }
 
+    const scopeWhere = await buildAnggotaScopeWhere(req.scope);
+    if (scopeWhere) {
+      filters.push(scopeWhere);
+    }
+
     const anggotas = await prisma.anggota.findMany({
-    where: {
-        AND: filters,
-    },
+    where: filters.length > 0 ? { AND: filters } : {},
     orderBy: { insert_at: "desc" },
     include: {
-        akun: true,
+        akun: {
+          select: {
+            uuid: true,
+            email: true,
+            username: true,
+            statusAkun: true,
+            sumberPendaftaran: true,
+            cabangUuid: true,
+          },
+        },
         cabang: true,
         strukturDPP: {
           select: {
@@ -625,20 +638,65 @@ export const getAnggotaSearch = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 // CREATE ANGGOTA
 ////////////////////////////////////////////////////
+const ALLOWED_ANGGOTA_WRITE_FIELDS = [
+  "namaLengkap",
+  "namaPanggil",
+  "tempatLahir",
+  "tanggalLahir",
+  "alamat",
+  "bio",
+  "noWa",
+  "pesanKesan",
+  "angkatan",
+  "instagram",
+  "facebook",
+  "profileImg",
+  "pendidikanUuid",
+  "pekerjaanUuid",
+  "bidangStudiUuid",
+  "bidangMinatUuid",
+  "provinsi",
+  "kotaDomisili",
+  "cabangUuid",
+] as const;
+
 export const createAnggota = async (req: Request, res: Response) => {
   try {
     const user = req.user!;
-    const anggotaUuid = await getAnggotaUuid(user.sub);
+    const scope = req.scope;
+
+    if (!scope?.isSuperAdmin && !scope?.cabangId) {
+      return res.status(403).json({
+        message: "Akun admin Anda belum terhubung ke wilayah/cabang.",
+      });
+    }
 
     const anggotas = Array.isArray(req.body) ? req.body : [req.body];
 
+    const sanitizedRows = anggotas.map((raw: any) => {
+      const row: Record<string, any> = { insert_by: user.sub };
+      for (const field of ALLOWED_ANGGOTA_WRITE_FIELDS) {
+        if (raw?.[field] !== undefined) {
+          row[field] =
+            field === "tanggalLahir"
+              ? raw[field]
+                ? new Date(raw[field])
+                : null
+              : raw[field];
+        }
+      }
+      if (!scope?.isSuperAdmin) {
+        row.cabangUuid = scope?.cabangId;
+      }
+      return row;
+    });
+
     const result = await prisma.anggota.createMany({
-      data: anggotas.map((s: any) => ({
-        ...s,
-        insert_by: user.sub,
-      })),
+      data: sanitizedRows as any,
       skipDuplicates: true,
     });
+
+    invalidateWilayahStatsCache();
 
     return res.status(201).json({
       message: "Anggota berhasil dibuat",
@@ -656,10 +714,11 @@ export const createAnggota = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 export const getAnggotaById = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
+    const scopeWhere = await buildAnggotaScopeWhere(req.scope);
 
-    const anggota = await prisma.anggota.findUnique({
-      where: { uuid: uuid as string },
+    const anggota = await prisma.anggota.findFirst({
+      where: scopeWhere ? { AND: [{ uuid }, scopeWhere] } : { uuid },
       include: {
         cabang: true,
         importBatch: {
@@ -779,23 +838,43 @@ export const getAnggotaById = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 export const updateAnggota = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     const user = req.user!;
-    // const anggotaUuid = await getAnggotaUuid(user.sub);
+    const scope = req.scope;
 
-    const body = { ...req.body };
-    // Prisma DateTime @db.Date requires a Date object, not a string
-    if (body.tanggalLahir !== undefined) {
-      body.tanggalLahir = body.tanggalLahir ? new Date(body.tanggalLahir) : null;
+    const scopeWhere = await buildAnggotaScopeWhere(scope);
+    const existing = await prisma.anggota.findFirst({
+      where: scopeWhere ? { AND: [{ uuid }, scopeWhere] } : { uuid },
+      select: { uuid: true, cabangUuid: true },
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        message: "Data anggota tidak ditemukan atau di luar wilayah akses Anda",
+      });
+    }
+
+    const data: Record<string, any> = { update_by: user.sub };
+    for (const field of ALLOWED_ANGGOTA_WRITE_FIELDS) {
+      if (req.body?.[field] !== undefined) {
+        if (field === "cabangUuid" && !scope?.isSuperAdmin) {
+          continue;
+        }
+        data[field] =
+          field === "tanggalLahir"
+            ? req.body[field]
+              ? new Date(req.body[field])
+              : null
+            : req.body[field];
+      }
     }
 
     const updated = await prisma.anggota.update({
-      where: { uuid: uuid as string },
-      data: {
-        ...body,
-        update_by: user.sub,
-      },
+      where: { uuid },
+      data,
     });
+
+    invalidateWilayahStatsCache();
 
     return res.status(200).json(
       ApiResponse.success({
@@ -811,67 +890,58 @@ export const updateAnggota = async (req: Request, res: Response) => {
 };
 
 ////////////////////////////////////////////////////
-// APPROVAL DPC
+// APPROVAL DPC / DPD / DPP
 ////////////////////////////////////////////////////
 export const approve = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     const user = req.user!;
+    const scope = req.scope;
 
-    // Look up the approver's cabang via Akun → Anggota → Cabang
-    const approver = await prisma.akun.findUnique({
-      where: { uuid: user.sub },
-      include: {
-        anggota: {
-          include: { cabang: true },
-        },
+    if (!scope?.isAdmin) {
+      return res.status(403).json({
+        message: "Akses ditolak: hanya administrator yang dapat melakukan approval.",
+      });
+    }
+
+    const scopeWhere = await buildAnggotaScopeWhere(scope);
+    const targetAnggota = await prisma.anggota.findFirst({
+      where: scopeWhere ? { AND: [{ uuid }, scopeWhere] } : { uuid },
+      select: {
+        uuid: true,
+        cabangUuid: true,
+        cabang: { select: { isCabang: true } },
       },
     });
 
-    if (!approver?.anggota?.cabang) {
-      return res.status(403).json({
-        message: "Tidak dapat melakukan approval: data cabang tidak ditemukan",
-      });
-    }
-
-    const isDPC = approver.anggota.cabang.isCabang === true;
-
-    // SECURITY CHECK: Target Anggota
-    const targetAnggota = await prisma.anggota.findUnique({
-      where: { uuid: uuid as string },
-      select: { cabangUuid: true, cabang: { select: { isCabang: true } } }
-    });
-
     if (!targetAnggota) {
-      return res.status(404).json({ message: "Data anggota tidak ditemukan" });
-    }
-
-    if (isDPC && targetAnggota.cabangUuid !== approver.anggota.cabang.uuid) {
-      return res.status(403).json({
-        message: "Akses ditolak: DPC hanya dapat menyetujui anggota dari cabangnya sendiri",
+      return res.status(404).json({
+        message: "Data anggota tidak ditemukan atau di luar wilayah Anda",
       });
     }
 
+    const approverAnggotaUuid = await getAnggotaUuid(user.sub);
+    const isSuperAdmin = Boolean(scope.isSuperAdmin);
     const now = new Date();
 
     const updateData: Record<string, unknown> = {
       update_by: user.sub,
     };
 
-    if (isDPC) {
+    if (!isSuperAdmin) {
+      // Admin DPC atau DPD menyetujui tahap wilayah
       updateData.isApprovedByDPC = true;
-      updateData.approvedByDPCUuid = approver.anggotaUuid;
+      if (approverAnggotaUuid) updateData.approvedByDPCUuid = approverAnggotaUuid;
       updateData.approvedAtDPC = now;
     } else {
-      // Pusat (DPP)
+      // Super Admin (DPP)
       updateData.isApprovedByDPP = true;
-      updateData.approvedByDPPUuid = approver.anggotaUuid;
+      if (approverAnggotaUuid) updateData.approvedByDPPUuid = approverAnggotaUuid;
       updateData.approvedAtDPP = now;
-      
-      // Auto-approve DPC level if the anggota belongs to DPP Pusat (not a cabang)
+
       if (targetAnggota.cabang?.isCabang === false) {
         updateData.isApprovedByDPC = true;
-        updateData.approvedByDPCUuid = approver.anggotaUuid;
+        if (approverAnggotaUuid) updateData.approvedByDPCUuid = approverAnggotaUuid;
         updateData.approvedAtDPC = now;
       }
 
@@ -879,7 +949,7 @@ export const approve = async (req: Request, res: Response) => {
     }
 
     const updated = await prisma.anggota.update({
-      where: { uuid: uuid as string },
+      where: { uuid },
       data: updateData,
       include: {
         approverDPC: { select: { namaLengkap: true } },
@@ -887,8 +957,10 @@ export const approve = async (req: Request, res: Response) => {
       },
     });
 
+    invalidateWilayahStatsCache();
+
     res.json({
-      message: `Approved by ${isDPC ? "DPC" : "DPP"}`,
+      message: `Approved by ${isSuperAdmin ? "DPP" : scope.tingkat || "DPC"}`,
       data: updated,
     });
   } catch {
@@ -899,21 +971,29 @@ export const approve = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 // GENERATE PUBLIC LINK
 ////////////////////////////////////////////////////
+const ALLOWED_PUBLIC_LINK_EXPIRIES = new Set(["1d", "3d", "7d", "14d", "30d"]);
+
 export const generatePublicLink = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
-    const { expiresIn } = req.body; // e.g., '1d', '3d', '7d', '30d'
+    const uuid = String(req.params.uuid);
+    const { expiresIn } = req.body;
 
-    // Verify anggota exists
-    const anggota = await prisma.anggota.findUnique({
-      where: { uuid: uuid as string },
+    const scopeWhere = await buildAnggotaScopeWhere(req.scope);
+    const anggota = await prisma.anggota.findFirst({
+      where: scopeWhere ? { AND: [{ uuid }, scopeWhere] } : { uuid },
+      select: { uuid: true },
     });
 
     if (!anggota) {
-      return res.status(404).json({ message: "Anggota tidak ditemukan" });
+      return res.status(404).json({
+        message: "Anggota tidak ditemukan atau di luar wilayah Anda",
+      });
     }
 
-    const expiry = expiresIn || "7d";
+    const expiry =
+      typeof expiresIn === "string" && ALLOWED_PUBLIC_LINK_EXPIRIES.has(expiresIn)
+        ? expiresIn
+        : "7d";
     const secret = process.env.JWT_SECRET;
     
     if (!secret) {
@@ -926,7 +1006,7 @@ export const generatePublicLink = async (req: Request, res: Response) => {
         type: "anggota_public_update" 
       }, 
       secret, 
-      { expiresIn: expiry }
+      { expiresIn: expiry as jwt.SignOptions["expiresIn"] }
     );
 
     res.json({
@@ -1064,83 +1144,79 @@ export const updateAnggotaByToken = async (req: Request, res: Response) => {
 };
 
 ////////////////////////////////////////////////////
-// PUBLIC: GET PROFILE DETAIL (TANPA AKUN)
+// PUBLIC: GET PROFILE DETAIL (KHUSUS VERIFIKASI QR KTA — TANPA PII SENSITIF)
 ////////////////////////////////////////////////////
 export const getPublicProfileDetail = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid || "").trim();
 
     if (!uuid) {
       return res.status(400).json({ success: false, message: "UUID wajib diisi" });
     }
 
-    // 1. Cari profil Anggota berdasarkan UUID saja
-    const anggota = await prisma.anggota.findUnique({
+    const anggota = await prisma.anggota.findFirst({
       where: {
-        uuid: uuid as string
+        uuid,
+        isApprovedByDPC: true,
+        isApprovedByDPP: true,
       },
-      include: {
-        cabang: true,
-        pendidikanRef: true,
-        pekerjaanRef: true,
-        bidangStudiRef: true,
-        bidangMinatRef: true,
-        akun: { select: { email: true } }
-      }
+      select: {
+        uuid: true,
+        namaLengkap: true,
+        namaPanggil: true,
+        profileImg: true,
+        noKta: true,
+        statusKta: true,
+        statusKeanggotaan: true,
+        tglAktivasiKta: true,
+        approvedAtDPC: true,
+        approvedAtDPP: true,
+        insert_at: true,
+        kotaDomisili: true,
+        provinsi: true,
+        cabang: {
+          select: {
+            uuid: true,
+            namaCabang: true,
+            provinsi: true,
+            kabupatenKota: true,
+          },
+        },
+        pendidikanRef: { select: { uuid: true, nama: true } },
+        pekerjaanRef: { select: { uuid: true, nama: true } },
+        bidangStudiRef: { select: { uuid: true, nama: true } },
+        bidangMinatRef: { select: { uuid: true, nama: true } },
+      },
     });
 
     if (!anggota) {
-      return res.status(404).json({ success: false, message: "Data Anggota tidak ditemukan" });
-    }
-
-    // 2. Cari riwayat pendaftaran terakhir (Registrasi)
-    let registrasi = null;
-    if (anggota.akun?.email) {
-      registrasi = await prisma.registrasi.findFirst({
-        where: { email: anggota.akun.email },
-        orderBy: { created_at: "desc" },
-        select: {
-          id: true,
-          statusVerifikasi: true,
-          statusPembayaran: true,
-          langkahSekarang: true,
-          dpd: true,
-          dpc: true,
-          tglPersetujuanPdp: true
-        }
-      });
-    } else {
-      registrasi = await prisma.registrasi.findFirst({
-        where: { anggotaUuid: anggota.uuid },
-        orderBy: { created_at: "desc" },
-        select: {
-          id: true,
-          statusVerifikasi: true,
-          statusPembayaran: true,
-          langkahSekarang: true,
-          dpd: true,
-          dpc: true,
-          tglPersetujuanPdp: true
-        }
+      return res.status(404).json({
+        success: false,
+        message: "Data Anggota tidak ditemukan atau belum terverifikasi",
       });
     }
 
-    // 3. Format Response (Hilangkan object akun agar sesuai request)
-    const email = anggota.akun?.email || null;
-    const { akun, ...anggotaData } = anggota;
-
-    const responseData = {
-      ...anggotaData,
-      email, // Sisipkan email di root object
-      registrasi: registrasi || null
-    };
+    const registrasi = await prisma.registrasi.findFirst({
+      where: { anggotaUuid: anggota.uuid },
+      orderBy: { created_at: "desc" },
+      select: {
+        id: true,
+        statusVerifikasi: true,
+        dpd: true,
+        dpc: true,
+        tglPersetujuanPdp: true,
+        tglVerifikasi: true,
+      },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Berhasil mendapatkan detail profil publik",
-      data: responseData
+      data: {
+        ...anggota,
+        registrasi: registrasi || null,
+      },
     });
-
   } catch (error: any) {
     console.error("Get Public Profile error:", error);
     return res.status(500).json({ success: false, message: "Internal server error" });

@@ -27,7 +27,7 @@ const pengelolaPekerjaan = [
 ];
 
 router.get("/pendidikan", getMasterPendidikan);
-router.post("/pendidikan", createMasterPendidikan);
+router.post("/pendidikan", ...pengelolaPekerjaan, createMasterPendidikan);
 
 router.get("/pekerjaan", getMasterPekerjaan);
 router.post("/pekerjaan", ...pengelolaPekerjaan, createMasterPekerjaan);
@@ -43,10 +43,10 @@ router.post(
 );
 
 router.get("/bidang-studi", getMasterBidangStudi);
-router.post("/bidang-studi", createMasterBidangStudi);
+router.post("/bidang-studi", ...pengelolaPekerjaan, createMasterBidangStudi);
 
 router.get("/bidang-minat", getMasterBidangMinat);
-router.post("/bidang-minat", createMasterBidangMinat);
+router.post("/bidang-minat", ...pengelolaPekerjaan, createMasterBidangMinat);
 
 router.get("/wilayah/provinces", getWilayahProvinces);
 router.get("/wilayah/regencies", getAllWilayahRegencies);

@@ -371,7 +371,10 @@ export const getAllWilayahRegencies = async (req: Request, res: Response) => {
 
 export const getWilayahRegencies = async (req: Request, res: Response) => {
   try {
-    const { provinceId } = req.params;
+    const provinceId = String(req.params.provinceId || "").trim();
+    if (!/^\d{2}$/.test(provinceId)) {
+      return res.status(400).json({ message: "Kode provinsi tidak valid" });
+    }
     const response = await fetch(`https://wilayah.id/api/regencies/${provinceId}.json`);
     if (!response.ok) throw new Error("Failed to fetch regencies");
     const data = await response.json();

@@ -36,41 +36,10 @@ const basePageSettingSchema = z.object({
 ////////////////////////////////////////////////////
 // CREATE
 ////////////////////////////////////////////////////
-export const createPageSettingSchema = z
-  .any()
-  .superRefine((val, ctx) => {
-
-    // =================================================
-    // BULK CREATE
-    // =================================================
-    if (Array.isArray(val)) {
-
-      const res = z
-        .array(basePageSettingSchema)
-        .min(1)
-        .safeParse(val);
-
-      if (!res.success) {
-        res.error.issues.forEach((i) =>
-          ctx.addIssue(i)
-        );
-      }
-
-    } else {
-
-      // =================================================
-      // SINGLE CREATE
-      // =================================================
-      const res =
-        basePageSettingSchema.safeParse(val);
-
-      if (!res.success) {
-        res.error.issues.forEach((i) =>
-          ctx.addIssue(i)
-        );
-      }
-    }
-  });
+export const createPageSettingSchema = z.union([
+  basePageSettingSchema,
+  z.array(basePageSettingSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

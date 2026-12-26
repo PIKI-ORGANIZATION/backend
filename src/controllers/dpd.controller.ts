@@ -9,9 +9,11 @@ import {
 
 export const getDpdListHandler = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { search, currentPage, pageSize } = req.query;
+    const { search, status, profileStatus, currentPage, pageSize } = req.query;
     const result = await dpdService.getDpdList(req.scope!, {
       search: search as string,
+      status: typeof status === "string" ? status : undefined,
+      profileStatus: typeof profileStatus === "string" ? profileStatus : undefined,
       currentPage: Math.max(Number(currentPage) || 1, 1),
       pageSize: Math.min(Math.max(Number(pageSize) || 10, 1), 100),
     });

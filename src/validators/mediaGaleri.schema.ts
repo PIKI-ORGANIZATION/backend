@@ -38,15 +38,10 @@ const mediaWithRules = baseMediaGaleriSchema.superRefine(
   }
 );
 
-export const createMediaGaleriSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(mediaWithRules).min(1).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = mediaWithRules.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createMediaGaleriSchema = z.union([
+  mediaWithRules,
+  z.array(mediaWithRules).min(1),
+]);
 
 export const updateMediaGaleriSchema =
   baseMediaGaleriSchema.partial();

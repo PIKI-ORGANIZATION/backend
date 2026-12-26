@@ -33,9 +33,10 @@ const resetLoginAttempts = async (key: string) => {
 };
 
 export const login = async (req: Request, res: Response) => {
-  const { identifier, password, isFromAdmin, remember } = req.body;
+  const { identifier, password, remember } = req.body;
   const ip = getClientIp(req);
-  const rateKey = `login:${ip}:${identifier}`;
+  const normalizedIdentifier = String(identifier || "").trim().toLowerCase();
+  const rateKey = `login:${ip}:${normalizedIdentifier}`;
 
   const akun = await prisma.akun.findFirst({
     where: {
@@ -114,19 +115,12 @@ export const login = async (req: Request, res: Response) => {
     })
     .catch(() => null);
 
-  const explicitIsFromAdmin =
-    typeof isFromAdmin === "boolean"
-      ? isFromAdmin
-      : isFromAdmin === "true"
-        ? true
-        : undefined;
-
+  // isFromAdmin selalu ditentukan di sisi server dari role/izin aktif akun
   const session = await issueSession({
     akun,
     rememberMe: Boolean(remember),
     req,
     res,
-    isFromAdmin: explicitIsFromAdmin,
   });
 
   return res.json({
@@ -276,9 +270,12 @@ export const register = async (req: Request, res: Response) => {
         data: { insert_by: akun.uuid },
       });
 
-      // 4️ Assign Role USER
-      const roleUser = await tx.role.findUnique({
-        where: { namaRole: "USER" },
+      // 4️ Assign Role USER (case-insensitive, fallback MEMBER)
+      const roleUser = await tx.role.findFirst({
+        where: {
+          namaRole: { in: ["USER", "MEMBER"], mode: "insensitive" },
+          statusRole: "ACTIVE",
+        },
       });
 
       if (!roleUser) throw new Error("Role USER belum tersedia");
@@ -369,8 +366,10 @@ export const forgotPassword = async (req: Request, res: Response) => {
     });
 
     if (!akun) {
-      return res.status(404).json({
-        message: "Email tidak terdaftar dalam sistem kami.",
+      // Kembalikan respons generik untuk mencegah user enumeration
+      return res.status(200).json({
+        message:
+          "Jika email terdaftar dalam sistem kami, instruksi reset password telah dikirim ke inbox Anda.",
       });
     }
 

@@ -7,7 +7,7 @@ const options: RedisClientOptions = {
 };
 
 if (env.REDIS_SOCKET) {
-  options.socket = { path: env.REDIS_SOCKET };
+  options.socket = { path: env.REDIS_SOCKET, tls: false };
 } else {
   options.socket = {
     host: env.REDIS_HOST,

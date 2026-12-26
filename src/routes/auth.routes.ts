@@ -22,11 +22,13 @@ import {
 } from "../middlewares/rateLimiter.middleware";
 import { validate } from "../middlewares/validate.middleware";
 import {
+  changePasswordSchema,
   forgotPasswordSchema,
   loginSchema,
   registerSchema,
   resendEmailSchema,
   resetPasswordSchema,
+  updateProfileSchema,
   verifyEmailSchema,
 } from "../validators/auth.schema.js";
 
@@ -57,7 +59,7 @@ router.post(
 router.post("/logout", logout);
 router.post("/logout-all", authenticate, logoutAll);
 router.get("/me", authenticate, getMe);
-router.post("/profile", authenticate, updateProfile);
-router.post("/change-password", authenticate, changePassword);
+router.post("/profile", authenticate, validate(updateProfileSchema), updateProfile);
+router.post("/change-password", authenticate, validate(changePasswordSchema), changePassword);
 
 export default router;

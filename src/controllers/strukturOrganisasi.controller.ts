@@ -340,102 +340,133 @@ export const createStrukturOrganisasi = async (
       }
     }
 
-    const periodeUuid = dataArray[0].periodeUuid;
-
     ////////////////////////////////////////////////////
-    // VALIDASI PERIODE & KEPEMILIKAN CABANG
+    // VALIDASI SEMUA PERIODE & KEPEMILIKAN CABANG
     ////////////////////////////////////////////////////
-    const periode = await prisma.periodeKepengurusan.findUnique({
-      where: { uuid: periodeUuid },
+    const uniquePeriodeUuids = [...new Set(dataArray.map((d) => String(d.periodeUuid)))];
+    const periodes = await prisma.periodeKepengurusan.findMany({
+      where: { uuid: { in: uniquePeriodeUuids } },
+      select: { uuid: true, cabangUuid: true },
     });
 
-    if (!periode) {
-      return res.status(400).json({ message: "Periode tidak ditemukan" });
+    if (periodes.length !== uniquePeriodeUuids.length) {
+      return res.status(400).json({ message: "Ada periode kepengurusan yang tidak ditemukan" });
     }
 
-    assertCanWriteCabangItem(req.scope, periode.cabangUuid, "struktur organisasi");
+    for (const p of periodes) {
+      assertCanWriteCabangItem(req.scope, p.cabangUuid, "struktur organisasi");
+    }
 
     ////////////////////////////////////////////////////
-    // VALIDASI ANGGOTA
+    // VALIDASI ANGGOTA (DEDUPLIKASI)
     ////////////////////////////////////////////////////
-    const anggotaUuids = dataArray.map((d) => d.anggotaUuid);
+    const uniqueAnggotaUuids = [...new Set(dataArray.map((d) => String(d.anggotaUuid)))];
 
     const anggotas = await prisma.anggota.findMany({
-      where: { uuid: { in: anggotaUuids } },
+      where: { uuid: { in: uniqueAnggotaUuids } },
+      select: { uuid: true },
     });
 
-    if (anggotas.length !== anggotaUuids.length) {
+    if (anggotas.length !== uniqueAnggotaUuids.length) {
       return res.status(400).json({
         message: "Ada anggota yang tidak ditemukan",
       });
     }
 
     ////////////////////////////////////////////////////
-    // VALIDASI JABATAN EXIST
+    // VALIDASI JABATAN EXIST (DEDUPLIKASI)
     ////////////////////////////////////////////////////
-    const jabatanUuids = dataArray.map((d) => d.jabatanUuid);
+    const uniqueJabatanUuids = [...new Set(dataArray.map((d) => String(d.jabatanUuid)))];
 
     const jabatans = await prisma.jabatan.findMany({
-      where: { uuid: { in: jabatanUuids } },
+      where: { uuid: { in: uniqueJabatanUuids } },
     });
 
-    if (jabatans.length !== jabatanUuids.length) {
+    if (jabatans.length !== uniqueJabatanUuids.length) {
       return res.status(400).json({
         message: "Ada jabatan yang tidak ditemukan",
       });
     }
 
-    ////////////////////////////////////////////////////
-    // VALIDASI ANGGOTA DOUBLE ROLE
-    ////////////////////////////////////////////////////
-    const anggotaExist = await prisma.strukturOrganisasi.findMany({
-      where: {
-        periodeUuid,
-        anggotaUuid: { in: anggotaUuids },
-      },
-    });
-
-    if (anggotaExist.length > 0) {
-      return res.status(400).json({
-        message: "Ada anggota yang sudah punya jabatan di periode ini",
-      });
+    // Cek duplikat intra-batch (anggota sama dalam periode sama)
+    const batchMemberKeys = new Set<string>();
+    for (const d of dataArray) {
+      const key = `${d.periodeUuid}:${d.anggotaUuid}`;
+      if (batchMemberKeys.has(key)) {
+        return res.status(400).json({
+          message: "Terdapat anggota duplikat dalam periode yang sama pada input batch",
+        });
+      }
+      batchMemberKeys.add(key);
     }
 
-    ////////////////////////////////////////////////////
-    // VALIDASI JABATAN UNIK (LEVEL 0 / NON ANGGOTA)
-    ////////////////////////////////////////////////////
-    const jabatanMap = new Map(
-      jabatans.map((j) => [j.uuid, j])
-    );
+    const jabatanMap = new Map(jabatans.map((j) => [j.uuid, j]));
 
+    // Cek duplikat intra-batch untuk jabatan level 0
+    const batchTopKeys = new Set<string>();
     for (const d of dataArray) {
       const jabatan = jabatanMap.get(d.jabatanUuid);
-
       if (jabatan?.levelJabatan === 0) {
-        const exist = await prisma.strukturOrganisasi.findFirst({
-          where: {
-            periodeUuid,
-            jabatanUuid: d.jabatanUuid,
-            bidangUuid: d.bidangUuid ?? null,
-          },
-        });
-
-        if (exist) {
+        const key = `${d.periodeUuid}:${d.jabatanUuid}:${d.bidangUuid ?? ""}`;
+        if (batchTopKeys.has(key)) {
           return res.status(400).json({
-            message: "Jabatan level tinggi sudah terisi",
+            message: "Jabatan level tinggi tidak boleh diisi lebih dari satu orang pada periode yang sama",
           });
         }
+        batchTopKeys.add(key);
       }
     }
 
-    ////////////////////////////////////////////////////
-    // CREATE
-    ////////////////////////////////////////////////////
-    const created = await prisma.strukturOrganisasi.createMany({
-      data: dataArray.map((d) => ({
-        ...d,
-        insert_by: user.sub,
-      })),
+    const created = await prisma.$transaction(async (tx) => {
+      // VALIDASI ANGGOTA DOUBLE ROLE DI DB
+      for (const pUuid of uniquePeriodeUuids) {
+        const memberIdsInPeriode = dataArray
+          .filter((d) => d.periodeUuid === pUuid)
+          .map((d) => d.anggotaUuid);
+
+        const anggotaExist = await tx.strukturOrganisasi.findMany({
+          where: {
+            periodeUuid: pUuid,
+            anggotaUuid: { in: memberIdsInPeriode },
+          },
+          select: { uuid: true },
+        });
+
+        if (anggotaExist.length > 0) {
+          throw Object.assign(
+            new Error("Ada anggota yang sudah punya jabatan di periode ini"),
+            { statusCode: 400 },
+          );
+        }
+      }
+
+      // VALIDASI JABATAN UNIK (LEVEL 0) DI DB
+      for (const d of dataArray) {
+        const jabatan = jabatanMap.get(d.jabatanUuid);
+        if (jabatan?.levelJabatan === 0) {
+          const exist = await tx.strukturOrganisasi.findFirst({
+            where: {
+              periodeUuid: d.periodeUuid,
+              jabatanUuid: d.jabatanUuid,
+              bidangUuid: d.bidangUuid ?? null,
+            },
+            select: { uuid: true },
+          });
+
+          if (exist) {
+            throw Object.assign(new Error("Jabatan level tinggi sudah terisi"), {
+              statusCode: 400,
+            });
+          }
+        }
+      }
+
+      return tx.strukturOrganisasi.createMany({
+        data: dataArray.map((d) => ({
+          ...d,
+          insert_by: user.sub,
+        })),
+      });
     });
 
     return res.status(201).json(

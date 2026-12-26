@@ -23,14 +23,14 @@ router.get("/", optionalAuthenticate, scope, getBidang);
 router.get(
   "/:uuid",
   authenticate,
-  authorize("CABANG_READ", "MANAGE_ALL_CABANG"),
+  authorize("CABANG_READ", "STRUKTUR_READ", "MANAGE_ALL_CABANG"),
   getBidangById,
 );
 
 router.post(
   "/",
   authenticate,
-  authorize("CABANG_CREATE", "MANAGE_ALL_CABANG"),
+  authorize("MANAGE_ALL_CABANG"),
   validate(createBidangSchema),
   createBidang,
 );
@@ -38,7 +38,7 @@ router.post(
 router.post(
   "/:uuid/update",
   authenticate,
-  authorize("CABANG_UPDATE", "MANAGE_ALL_CABANG"),
+  authorize("MANAGE_ALL_CABANG"),
   validate(updateBidangSchema),
   updateBidang,
 );
@@ -46,7 +46,7 @@ router.post(
 router.post(
   "/:uuid/delete",
   authenticate,
-  authorize("CABANG_DELETE", "MANAGE_ALL_CABANG"),
+  authorize("MANAGE_ALL_CABANG"),
   deleteBidang,
 );
 

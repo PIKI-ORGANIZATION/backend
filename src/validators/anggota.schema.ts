@@ -56,15 +56,10 @@ export const anggotaSchema = z.object({
 ////////////////////////////////////////////////////
 // CREATE (BISA OBJECT ATAU ARRAY)
 ////////////////////////////////////////////////////
-export const createAnggotaSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(anggotaSchema).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = anggotaSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createAnggotaSchema = z.union([
+  anggotaSchema,
+  z.array(anggotaSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

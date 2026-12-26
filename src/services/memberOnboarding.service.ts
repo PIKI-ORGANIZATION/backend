@@ -208,6 +208,38 @@ export async function generateSafeNoKta(
   return `${pp}.${kk}.${fallbackSeq}.${ddmmyy}`;
 }
 
+interface CachedMasterWilayahRow {
+  kode_provinsi: string | null;
+  nama_provinsi: string | null;
+  kode_kabupaten: string | null;
+  nama_kabupaten: string | null;
+}
+
+let cachedMasterWilayahRows: {
+  rows: CachedMasterWilayahRow[];
+  expiresAt: number;
+} | null = null;
+
+async function getCachedMasterWilayahRows(
+  tx: Prisma.TransactionClient,
+): Promise<CachedMasterWilayahRow[]> {
+  const now = Date.now();
+  if (cachedMasterWilayahRows && cachedMasterWilayahRows.expiresAt > now) {
+    return cachedMasterWilayahRows.rows;
+  }
+  const rows = await tx.dataMasterWilayah.findMany({
+    distinct: ["kode_provinsi", "kode_kabupaten"],
+    select: {
+      kode_provinsi: true,
+      nama_provinsi: true,
+      kode_kabupaten: true,
+      nama_kabupaten: true,
+    },
+  });
+  cachedMasterWilayahRows = { rows, expiresAt: now + 5 * 60 * 1000 };
+  return rows;
+}
+
 export async function resolveWilayahForMember(
   tx: Prisma.TransactionClient,
   input: {
@@ -302,15 +334,7 @@ export async function resolveWilayahForMember(
     const targetProv = normalizeProvinceName(dpd);
 
     if (targetReg || targetProv) {
-      const masterRows = await tx.dataMasterWilayah.findMany({
-        distinct: ["kode_provinsi", "kode_kabupaten"],
-        select: {
-          kode_provinsi: true,
-          nama_provinsi: true,
-          kode_kabupaten: true,
-          nama_kabupaten: true,
-        },
-      });
+      const masterRows = await getCachedMasterWilayahRows(tx);
 
       if (targetReg) {
         const regMatch = masterRows.find((m) => {

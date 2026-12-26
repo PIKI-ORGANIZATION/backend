@@ -1,6 +1,9 @@
+import crypto from "crypto";
 import { Worker } from "bullmq";
 import bullmqRedis from "../config/bullmqRedis";
+import redisClient from "../config/redis";
 import { prisma } from "../config/prisma";
+import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
 import ExcelJS from "exceljs";
 import path from "path";
 import fs from "fs";
@@ -14,7 +17,7 @@ import {
   writeCredentialsXlsx,
 } from "../services/memberImport.service";
 
-const EXPORTS_DIR = path.resolve(process.cwd(), "uploads", "exports");
+const EXPORTS_DIR = path.resolve(process.cwd(), "storage", "private", "exports");
 if (!fs.existsSync(EXPORTS_DIR)) fs.mkdirSync(EXPORTS_DIR, { recursive: true });
 
 const EXPORT_COLUMNS = [
@@ -41,7 +44,7 @@ const EXPORT_COLUMNS = [
 ];
 
 // Re-usable: build the same Prisma `where` used in getAnggotas
-function buildAnggotaWhere(data: any) {
+async function buildAnggotaWhere(data: any) {
   const andConditions: any[] = [];
 
   if (data.search) {
@@ -90,13 +93,10 @@ function buildAnggotaWhere(data: any) {
     andConditions.push({ isApprovedByDPC: true, isApprovedByDPP: true });
   }
 
-  // Scope
-  if (data.scope?.isAdmin) {
-    if (!data.scope.isSuperAdmin && data.scope.cabangId) {
-      andConditions.push({ cabangUuid: data.scope.cabangId });
-    }
-  } else {
-    andConditions.push({ isApprovedByDPC: true, isApprovedByDPP: true });
+  // Scope (hierarki penuh DPP > DPD > DPC)
+  const scopeWhere = await buildAnggotaScopeWhere(data.scope);
+  if (scopeWhere) {
+    andConditions.push(scopeWhere);
   }
 
   return andConditions.length > 0 ? { AND: andConditions } : {};
@@ -112,7 +112,8 @@ new Worker(
     if (job.name === "EXPORT_ANGGOTAS") {
       await job.updateProgress(5);
 
-      const where: import("@prisma/client").Prisma.AnggotaWhereInput = buildAnggotaWhere(job.data);
+      const where: import("@prisma/client").Prisma.AnggotaWhereInput =
+        await buildAnggotaWhere(job.data);
 
       const anggotas = await prisma.anggota.findMany({
         where,
@@ -172,9 +173,18 @@ new Worker(
 
       await job.updateProgress(80);
 
-      const filename = `anggota-export-${Date.now()}.xlsx`;
+      const randomSuffix = crypto.randomBytes(8).toString("hex");
+      const filename = `anggota-export-${Date.now()}-${randomSuffix}.xlsx`;
       const filepath = path.join(EXPORTS_DIR, filename);
       await workbook.xlsx.writeFile(filepath);
+
+      if (job.data?.requestedBy && redisClient.isOpen) {
+        await redisClient
+          .set(`export:owner:${filename}`, String(job.data.requestedBy), {
+            EX: 15 * 60,
+          })
+          .catch(() => null);
+      }
 
       await job.updateProgress(100);
       return { filename, total: anggotas.length };

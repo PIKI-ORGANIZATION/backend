@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import redisClient from "../config/redis";
+import { getClientIp } from "../services/authToken.service";
 
 const MAX_ATTEMPTS = 5;
 
@@ -8,8 +9,8 @@ export const rateLimitLogin = async (
   res: Response,
   next: NextFunction
 ) => {
-  const ip = req.ip ?? req.socket.remoteAddress ?? "unknown";
-  const identifier = req.body.identifier;
+  const ip = getClientIp(req);
+  const identifier = String(req.body?.identifier || "").trim().toLowerCase();
 
   if (!identifier) {
     return res.status(400).json({
@@ -43,7 +44,7 @@ export const rateLimitResendEmail = async (
   res: Response,
   next: NextFunction
 ) => {
-  const email = req.body.email;
+  const email = String(req.body?.email || "").trim().toLowerCase();
 
   if (!email) {
     return res.status(400).json({
@@ -81,7 +82,7 @@ export const rateLimitForgotPassword = async (
   res: Response,
   next: NextFunction
 ) => {
-  const email = req.body.email;
+  const email = String(req.body?.email || "").trim().toLowerCase();
 
   if (!email) {
     return res.status(400).json({
@@ -119,7 +120,7 @@ export const rateLimitRefresh = async (
   res: Response,
   next: NextFunction,
 ) => {
-  const ip = req.ip ?? req.socket.remoteAddress ?? "unknown";
+  const ip = getClientIp(req);
   const key = `refresh:${ip}`;
 
   try {

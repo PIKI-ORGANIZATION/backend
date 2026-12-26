@@ -57,11 +57,11 @@ const spreadsheetUpload = multer({
       "text/plain",
       "application/octet-stream",
     ];
-    const allowedExts = [".xlsx", ".xls", ".csv"];
+    const allowedExts = [".xlsx", ".csv"];
     if (allowedExts.includes(ext) && allowedMimes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error("Hanya berkas Excel (.xlsx / .xls) atau CSV (.csv) yang diperbolehkan"));
+      cb(new Error("Hanya berkas Excel (.xlsx) atau CSV (.csv) yang diperbolehkan"));
     }
   },
 });
@@ -120,6 +120,7 @@ router.get(
 router.get(
   "/export/download/:filename",
   authenticate,
+  scope,
   authorize("ANGGOTA_READ", "SENIOR_READ", "REGISTRASI_APPROVE", "MANAGE_ALL_CABANG"),
   downloadExport
 );
@@ -200,6 +201,7 @@ router.post(
 router.get(
   "/job/:jobId",
   authenticate,
+  scope,
   authorize("ANGGOTA_READ", "SENIOR_READ", "REGISTRASI_APPROVE", "MANAGE_ALL_CABANG"),
   getJobStatus
 );
@@ -210,6 +212,7 @@ router.get(
 router.post(
   "/",
   authenticate,
+  scope,
   authorize("ANGGOTA_CREATE", "SENIOR_CREATE", "MANAGE_ALL_CABANG"),
   validate(createAnggotaSchema), // default body
   createAnggota
@@ -254,6 +257,7 @@ router.get(
 router.post(
   "/:uuid",
   authenticate,
+  scope,
   authorize("ANGGOTA_UPDATE", "SENIOR_UPDATE", "MANAGE_ALL_CABANG"),
   validate(uuidParamSchema, "params"),
   validate(updateAnggotaSchema),
@@ -266,6 +270,7 @@ router.post(
 router.post(
   "/:uuid/approve",
   authenticate,
+  scope,
   authorize("ANGGOTA_APPROVE", "SENIOR_APPROVE", "REGISTRASI_APPROVE", "MANAGE_ALL_CABANG"),
   validate(uuidParamSchema, "params"),
   approve
@@ -277,6 +282,7 @@ router.post(
 router.post(
   "/:uuid/public-link",
   authenticate,
+  scope,
   authorize("ANGGOTA_UPDATE", "SENIOR_UPDATE", "ANGGOTA_APPROVE", "SENIOR_APPROVE", "MANAGE_ALL_CABANG"),
   validate(uuidParamSchema, "params"),
   generatePublicLink

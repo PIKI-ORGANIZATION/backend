@@ -11,7 +11,8 @@ import {
 import { validate } from '../middlewares/validate.middleware';
 import { createRoleSchema, updateRoleSchema } from "../validators/role.schema.js";
 import { authenticate } from "../middlewares/auth.middleware";
-import { authorize, authorizeAll } from "../middlewares/authorize.middleware";
+import { authorize } from "../middlewares/authorize.middleware";
+import { scope } from "../middlewares/scope.middleware";
 
 const router = Router();
 
@@ -19,8 +20,8 @@ router.get("/", authenticate, authorize("ROLE_READ", "MANAGE_ALL_CABANG"), getRo
 router.get("/nama/:nama", authenticate, authorize("ROLE_READ", "MANAGE_ALL_CABANG"), getRoleByName);
 router.get("/:uuid/akuns", authenticate, authorize("ROLE_READ", "MANAGE_ALL_CABANG"), getRoleAccounts);
 router.get("/:uuid", authenticate, authorize("ROLE_READ", "MANAGE_ALL_CABANG"), getRoleById);
-router.post("/", authenticate, authorize("ROLE_CREATE", "MANAGE_ALL_CABANG"), validate(createRoleSchema), createRole);
-router.post("/:uuid/update", authenticate, authorize("ROLE_UPDATE", "MANAGE_ALL_CABANG"), validate(updateRoleSchema), updateRole);
-router.post("/:uuid/delete", authenticate, authorize("ROLE_DELETE", "MANAGE_ALL_CABANG"), deleteRole);
+router.post("/", authenticate, scope, authorize("ROLE_CREATE", "MANAGE_ALL_CABANG"), validate(createRoleSchema), createRole);
+router.post("/:uuid/update", authenticate, scope, authorize("ROLE_UPDATE", "MANAGE_ALL_CABANG"), validate(updateRoleSchema), updateRole);
+router.post("/:uuid/delete", authenticate, scope, authorize("ROLE_DELETE", "MANAGE_ALL_CABANG"), deleteRole);
 
 export default router;

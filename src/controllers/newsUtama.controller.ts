@@ -29,6 +29,7 @@ export const getNewsUtama = async (req: Request, res: Response) => {
       tag,
       statusNewsUtama,
       cabangUuid,
+      tingkat,
       sort,
     } = req.query as {
       search?: string;
@@ -39,6 +40,7 @@ export const getNewsUtama = async (req: Request, res: Response) => {
       tag?: string;
       statusNewsUtama?: string;
       cabangUuid?: string;
+      tingkat?: string;
       sort?: string;
     };
 
@@ -70,6 +72,30 @@ export const getNewsUtama = async (req: Request, res: Response) => {
       whereCondition.tags = {
         some: { tag: { uuid: tag } },
       };
+    }
+
+    // 🏷️ FILTER TINGKATAN ORGANISASI (DPP / DPD / DPC) — server-side agar pagination akurat
+    const tingkatUpper = String(tingkat || "").trim().toUpperCase();
+    if (tingkatUpper === "DPP") {
+      whereCondition.AND = [
+        ...(whereCondition.AND || []),
+        {
+          OR: [
+            { cabangUuid: null },
+            { cabang: { is: { isCabang: false } } },
+          ],
+        },
+      ];
+    } else if (tingkatUpper === "DPD") {
+      whereCondition.AND = [
+        ...(whereCondition.AND || []),
+        { cabang: { is: { dpdId: { not: null } } } },
+      ];
+    } else if (tingkatUpper === "DPC") {
+      whereCondition.AND = [
+        ...(whereCondition.AND || []),
+        { cabang: { is: { dpcId: { not: null } } } },
+      ];
     }
 
     const includeAll = fixed?.toLowerCase() === "all";
@@ -183,6 +209,14 @@ export const getNewsUtama = async (req: Request, res: Response) => {
   }
 };
 
+const SAFE_AKUN_SELECT = {
+  select: {
+    uuid: true,
+    username: true,
+    email: true,
+  },
+} as const;
+
 export const getNewsUtamaById = async (req: Request, res: Response) => {
   try {
     const uuid = req.params.uuid as string;
@@ -190,9 +224,9 @@ export const getNewsUtamaById = async (req: Request, res: Response) => {
     const newsUtama = await prisma.newsUtama.findUnique({
       where: { uuid },
       include: {
-        author: true,
+        author: SAFE_AKUN_SELECT,
         cabang: { select: { uuid: true, namaCabang: true, isCabang: true, wilayah: true, provinsi: true, kabupatenKota: true } },
-        publisher: true,
+        publisher: SAFE_AKUN_SELECT,
         tags: { include: { tag: true } },
         kategori: { include: { kategori: true } },
         albumList: { include: { mediaList: true } },
@@ -230,9 +264,9 @@ export const getNewsUtamaByCabang = async (req: Request, res: Response) => {
     const newsUtama = await prisma.newsUtama.findMany({
       where: { cabangUuid: uuid, statusNewsUtama: "PUBLISHED" },
       include: {
-        author: true,
+        author: SAFE_AKUN_SELECT,
         cabang: { select: { uuid: true, namaCabang: true, isCabang: true, wilayah: true, provinsi: true, kabupatenKota: true } },
-        publisher: true,
+        publisher: SAFE_AKUN_SELECT,
         tags: { include: { tag: true } },
         kategori: { include: { kategori: true } },
         albumList: { include: { mediaList: true } },
@@ -261,9 +295,9 @@ export const getNewsUtamaAdminByCabang = async (req: Request, res: Response) => 
     const newsUtama = await prisma.newsUtama.findMany({
       where: whereCondition,
       include: {
-        author: true,
+        author: SAFE_AKUN_SELECT,
         cabang: { select: { uuid: true, namaCabang: true, isCabang: true, wilayah: true, provinsi: true, kabupatenKota: true } },
-        publisher: true,
+        publisher: SAFE_AKUN_SELECT,
         tags: { include: { tag: true } },
         kategori: { include: { kategori: true } },
         albumList: { include: { mediaList: true } },
@@ -291,9 +325,9 @@ export const getNewsUtamaBySlug = async (req: Request, res: Response) => {
     const newsUtama = await prisma.newsUtama.findUnique({
       where: { slug },
       include: {
-        author: true,
+        author: SAFE_AKUN_SELECT,
         cabang: { select: { uuid: true, namaCabang: true, isCabang: true, wilayah: true, provinsi: true, kabupatenKota: true } },
-        publisher: true,
+        publisher: SAFE_AKUN_SELECT,
         tags: { include: { tag: true } },
         kategori: { include: { kategori: true } },
         albumList: { include: { mediaList: true } },
@@ -325,6 +359,7 @@ export const getNewsUtamaByKategori = async (req: Request, res: Response) => {
 
     const newsUtama = await prisma.newsUtama.findMany({
       where: {
+        statusNewsUtama: "PUBLISHED",
         kategori: {
           some: {
             kategori: {
@@ -351,6 +386,7 @@ export const getNewsUtamaByTag = async (req: Request, res: Response) => {
 
     const newsUtama = await prisma.newsUtama.findMany({
       where: {
+        statusNewsUtama: "PUBLISHED",
         tags: {
           some: {
             tag: {
@@ -410,8 +446,16 @@ export const getNewsUtamaSearch = async (req: Request, res: Response) => {
       });
     }
 
-    if (status) {
-      filters.push({ statusNewsUtama: String(status) });
+    if (req.scope?.isAdmin) {
+      if (status) {
+        filters.push({ statusNewsUtama: String(status) });
+      }
+      const scopeWhere = buildCabangRelationScopeWhere(req.scope);
+      if (scopeWhere) {
+        filters.push(scopeWhere);
+      }
+    } else {
+      filters.push({ statusNewsUtama: "PUBLISHED" });
     }
 
     const news = await prisma.newsUtama.findMany({
@@ -419,9 +463,9 @@ export const getNewsUtamaSearch = async (req: Request, res: Response) => {
         AND: filters,
       },
       include: {
-        author: true,
+        author: SAFE_AKUN_SELECT,
         cabang: { select: { uuid: true, namaCabang: true, isCabang: true, wilayah: true, provinsi: true, kabupatenKota: true } },
-        publisher: true,
+        publisher: SAFE_AKUN_SELECT,
         tags: { include: { tag: true } },
         kategori: { include: { kategori: true } },
       },
@@ -591,6 +635,20 @@ export const createNewsUtama = async (
         ) {
           for (const album of albumList) {
             if (album.uuid) {
+              const targetAlbum = await tx.albumGaleri.findUnique({
+                where: { uuid: album.uuid },
+                select: { uuid: true, cabangUuid: true },
+              });
+              if (!targetAlbum) {
+                throw Object.assign(new Error("Album galeri tidak ditemukan"), {
+                  statusCode: 404,
+                });
+              }
+              assertCanWriteCabangItem(
+                req.scope,
+                targetAlbum.cabangUuid,
+                "album galeri",
+              );
 
               // UPDATE EXISTING ALBUM
 
@@ -906,6 +964,21 @@ export const updateNewsUtama = async (req: Request, res: Response) => {
         // Upsert albums sequentially
         for (const album of albumList) {
           if (album.uuid) {
+            const targetAlbum = await tx.albumGaleri.findUnique({
+              where: { uuid: album.uuid },
+              select: { uuid: true, cabangUuid: true },
+            });
+            if (!targetAlbum) {
+              throw Object.assign(new Error("Album galeri tidak ditemukan"), {
+                statusCode: 404,
+              });
+            }
+            assertCanWriteCabangItem(
+              req.scope,
+              targetAlbum.cabangUuid,
+              "album galeri",
+            );
+
             // Update & Attach
             await tx.albumGaleri.update({
               where: { uuid: album.uuid },

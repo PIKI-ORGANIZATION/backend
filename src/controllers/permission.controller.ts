@@ -14,7 +14,7 @@ export const getPermissions = async (req: Request, res: Response) => {
 // GET /permissions/:uuid
 export const getPermissionById = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     const permission = await prisma.permission.findUnique({
       where: { uuid },
     });
@@ -62,7 +62,7 @@ export const createPermission = async (req: Request, res: Response) => {
 
 export const updatePermission = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     const { nama, deskripsi } = req.body;
     const dataUpdate: any = {};
 
@@ -88,7 +88,7 @@ export const updatePermission = async (req: Request, res: Response) => {
 
 export const deletePermission = async (req: Request, res: Response) => {
   try {
-    const { uuid } = req.params;
+    const uuid = String(req.params.uuid);
     await prisma.permission.update({
         where: { uuid },
         data: { statusPermission: "INACTIVE" },

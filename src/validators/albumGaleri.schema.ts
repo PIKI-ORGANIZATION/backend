@@ -36,15 +36,10 @@ const baseAlbumGaleriSchema = z.object({
 ////////////////////////////////////////////////////
 // CREATE
 ////////////////////////////////////////////////////
-export const createAlbumGaleriSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseAlbumGaleriSchema).min(1).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseAlbumGaleriSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createAlbumGaleriSchema = z.union([
+  baseAlbumGaleriSchema,
+  z.array(baseAlbumGaleriSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

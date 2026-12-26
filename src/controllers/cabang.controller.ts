@@ -31,7 +31,7 @@ export const getCabang = async (req: Request, res: Response) => {
     const isDropdownMode = String(mode || "").toLowerCase() === "dropdown";
 
     const page = Number(currentPage) || 1;
-    const size = Number(pageSize) || (isDropdownMode ? 500 : 10);
+    const size = Number(pageSize) || (isDropdownMode ? 1000 : 10);
     const skip = (page - 1) * size;
 
     const andConditions: any[] = [];
@@ -132,6 +132,10 @@ export const getCabang = async (req: Request, res: Response) => {
               },
             },
           },
+          orderBy: [
+            { isCabang: "asc" },
+            { namaCabang: "asc" },
+          ],
           skip,
           take: size,
         }),
@@ -626,7 +630,7 @@ export const deleteCabang = async (req: Request, res: Response) => {
     await prisma.cabang.update({
       where: { uuid },
       data: {
-        statusCabang: "NON_ACTIVE",
+        statusCabang: "INACTIVE",
         update_by: user.sub,
       },
     });

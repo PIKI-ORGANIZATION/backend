@@ -68,3 +68,51 @@ export const resetPasswordSchema = z.object({
 });
 
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+const emptyToNull = (val: unknown) =>
+  typeof val === "string" && val.trim() === "" ? null : val;
+
+export const updateProfileSchema = z.object({
+  namaLengkap: z.string().trim().min(3, "Nama lengkap minimal 3 karakter").optional(),
+  namaPanggil: z.preprocess(emptyToNull, z.string().trim().max(100).nullable().optional()),
+  profileImg: z.preprocess(emptyToNull, z.string().trim().max(500).nullable().optional()),
+  tempatLahir: z.preprocess(emptyToNull, z.string().trim().max(100).nullable().optional()),
+  tanggalLahir: z.preprocess(
+    emptyToNull,
+    z
+      .string()
+      .refine((v) => !Number.isNaN(Date.parse(v)), "Format tanggal lahir tidak valid")
+      .nullable()
+      .optional(),
+  ),
+  alamat: z.preprocess(emptyToNull, z.string().trim().max(500).nullable().optional()),
+  pendidikanUuid: z.preprocess(emptyToNull, z.string().uuid("Pendidikan UUID tidak valid").nullable().optional()),
+  pekerjaanUuid: z.preprocess(emptyToNull, z.string().uuid("Pekerjaan UUID tidak valid").nullable().optional()),
+  bidangStudiUuid: z.preprocess(emptyToNull, z.string().uuid("Bidang Studi UUID tidak valid").nullable().optional()),
+  bidangMinatUuid: z.preprocess(emptyToNull, z.string().uuid("Bidang Minat UUID tidak valid").nullable().optional()),
+  noWa: z.preprocess(
+    emptyToNull,
+    z
+      .string()
+      .trim()
+      .regex(/^[0-9+\-\s()]{8,20}$/, "Format nomor WhatsApp tidak valid")
+      .nullable()
+      .optional(),
+  ),
+  provinsi: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
+  kotaDomisili: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
+  bio: z.preprocess(emptyToNull, z.string().trim().max(1000).nullable().optional()),
+  pesanKesan: z.preprocess(emptyToNull, z.string().trim().max(1000).nullable().optional()),
+  angkatan: z.preprocess(emptyToNull, z.string().trim().max(20).nullable().optional()),
+  instagram: z.preprocess(emptyToNull, z.string().trim().max(150).nullable().optional()),
+  facebook: z.preprocess(emptyToNull, z.string().trim().max(150).nullable().optional()),
+});
+
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+
+export const changePasswordSchema = z.object({
+  oldPassword: z.string().min(1, "Password lama wajib diisi"),
+  newPassword: z.string().min(8, "Password baru minimal 8 karakter"),
+});
+
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

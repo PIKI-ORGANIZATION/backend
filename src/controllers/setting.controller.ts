@@ -4,7 +4,7 @@ import { ApiResponse } from '../utils/apiResponse';
 
 export const getCountdown = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const setting = await prisma.appSetting.findUnique({
+    const setting = await prisma.pageSetting.findUnique({
       where: { key: 'countdown_target' }
     });
 

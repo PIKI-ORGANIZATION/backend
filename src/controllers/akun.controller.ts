@@ -3,16 +3,71 @@ import { prisma } from "../config/prisma";
 import bcrypt from "bcrypt";
 import { ApiResponse } from "../utils/apiResponse";
 import { revokeAllUserSessions } from "../services/authToken.service";
+import {
+  assertCanReadCabangItem,
+  assertCanWriteCabangItem,
+  buildCabangHierarchyWhere,
+} from "../middlewares/scope.middleware";
+
+async function containsSuperAdminRole(roleUuids: string[]): Promise<boolean> {
+  if (!roleUuids.length) return false;
+  const elevated = await prisma.role.findFirst({
+    where: {
+      uuid: { in: roleUuids },
+      OR: [
+        { namaRole: { in: ["SUPER_ADMIN", "ADMIN_DPP"], mode: "insensitive" } },
+        {
+          permissions: {
+            some: {
+              permission: { namaPermission: "MANAGE_ALL_CABANG" },
+            },
+          },
+        },
+      ],
+    },
+    select: { uuid: true },
+  });
+  return Boolean(elevated);
+}
+
+function isTargetAkunSuperAdmin(akun: {
+  roles?: Array<{
+    role?: {
+      namaRole?: string;
+      permissions?: Array<{ permission?: { namaPermission?: string } }>;
+    };
+  }>;
+}): boolean {
+  return Boolean(
+    akun.roles?.some((ar) => {
+      const upper = (ar.role?.namaRole || "").toUpperCase();
+      if (upper === "SUPER_ADMIN" || upper === "ADMIN_DPP") return true;
+      return Boolean(
+        ar.role?.permissions?.some(
+          (rp) => rp.permission?.namaPermission === "MANAGE_ALL_CABANG",
+        ),
+      );
+    }),
+  );
+}
 
 ////////////////////////////////////////////////////
 // GET ALL AKUN
 ////////////////////////////////////////////////////
 export const getAkuns = async (req: Request, res: Response) => {
   try {
-    const { search, statusAkun, sumberPendaftaran, currentPage, pageSize } = req.query as {
+    const {
+      search,
+      statusAkun,
+      sumberPendaftaran,
+      accountType,
+      currentPage,
+      pageSize,
+    } = req.query as {
       search?: string;
       statusAkun?: string;
       sumberPendaftaran?: string;
+      accountType?: string;
       currentPage?: string;
       pageSize?: string;
     };
@@ -36,10 +91,16 @@ export const getAkuns = async (req: Request, res: Response) => {
     }
 
     ////////////////////////////////////////////////////
-    // 🔍 STATUS FILTER
+    // 🔍 STATUS & ACCOUNT TYPE FILTER
     ////////////////////////////////////////////////////
     if (statusAkun) {
       whereCondition.statusAkun = statusAkun;
+    }
+
+    if (accountType === "NON_MEMBER") {
+      whereCondition.anggotaUuid = null;
+    } else if (accountType === "MEMBER") {
+      whereCondition.anggotaUuid = { not: null };
     }
 
     if (
@@ -63,12 +124,27 @@ export const getAkuns = async (req: Request, res: Response) => {
     }
 
     if (!scope.isSuperAdmin) {
-      // 🛠 ADMIN CABANG
-      whereCondition.anggota = {
-        is: {
-          cabangUuid: scope.cabangId,
-        },
-      };
+      // 🛠 ADMIN DPD / DPC — dukung cabang langsung di Akun maupun cabang di Anggota + hierarki DPD -> DPC
+      const cabangWhere = buildCabangHierarchyWhere(scope);
+      const scopeOr: any[] = [];
+      if (cabangWhere) {
+        scopeOr.push(
+          { cabang: { is: cabangWhere } },
+          { anggota: { is: { cabang: { is: cabangWhere } } } },
+        );
+      }
+      if (scope.cabangId) {
+        scopeOr.push(
+          { cabangUuid: scope.cabangId },
+          { anggota: { is: { cabangUuid: scope.cabangId } } },
+        );
+      }
+      whereCondition.AND = [
+        ...(Array.isArray(whereCondition.AND) ? whereCondition.AND : []),
+        scopeOr.length > 0
+          ? { OR: scopeOr }
+          : { uuid: "00000000-0000-0000-0000-000000000000" },
+      ];
     }
 
     ////////////////////////////////////////////////////
@@ -137,6 +213,12 @@ export const getAkunById = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Akun not found" });
     }
 
+    await assertCanReadCabangItem(
+      req.scope,
+      akun.cabangUuid ?? akun.anggota?.cabangUuid ?? null,
+      "akun",
+    );
+
     const akunObj = { ...akun } as any;
     delete akunObj.password;
     delete akunObj.roles;
@@ -145,8 +227,10 @@ export const getAkunById = async (req: Request, res: Response) => {
       ...akunObj,
       roles: akun.roles.map((r: any) => r.role),
     });
-  } catch {
-    res.status(500).json({ message: "Failed to fetch akun" });
+  } catch (error: any) {
+    res
+      .status(error?.statusCode || 500)
+      .json({ message: error?.message || "Failed to fetch akun" });
   }
 };
 
@@ -183,6 +267,12 @@ export const getAkunByIdentifier = async (
       });
     }
 
+    await assertCanReadCabangItem(
+      req.scope,
+      akun.cabangUuid ?? akun.anggota?.cabangUuid ?? null,
+      "akun",
+    );
+
     const akunObj = { ...akun } as any;
     delete akunObj.password;
     delete akunObj.roles;
@@ -192,7 +282,7 @@ export const getAkunByIdentifier = async (
       roles: akun.roles.map((r: any) => r.role),
     });
   } catch (error: any) {
-    return res.status(500).json({
+    return res.status(error?.statusCode || 500).json({
       message: error.message || "Failed to fetch akun by identifier",
     });
   }
@@ -201,80 +291,107 @@ export const getAkunByIdentifier = async (
 ////////////////////////////////////////////////////
 // CREATE AKUN (ADMIN ONLY)
 ////////////////////////////////////////////////////
-  export const createAkun = async (req: Request, res: Response) => {
-    try {
-      const { email, username, password, anggotaUuid, cabangUuid, roleUuids } = req.body;
+export const createAkun = async (req: Request, res: Response) => {
+  try {
+    const { email, username, password, anggotaUuid, cabangUuid, roleUuids } = req.body;
+    const scope = req.scope;
 
-      if (!email || !username || !password || (!anggotaUuid && !cabangUuid)) {
-        return res.status(400).json({
-          message: "email, username, password dan anggotaUuid/cabangUuid wajib diisi",
+    if (!email || !username || !password || (!anggotaUuid && !cabangUuid)) {
+      return res.status(400).json({
+        message: "email, username, password dan anggotaUuid/cabangUuid wajib diisi",
+      });
+    }
+
+    const effectiveCabangUuid = scope?.isSuperAdmin
+      ? cabangUuid
+      : scope?.cabangId;
+
+    if (!scope?.isSuperAdmin) {
+      if (!scope?.cabangId) {
+        return res.status(403).json({
+          message: "Akun admin Anda belum terhubung ke wilayah/cabang.",
         });
       }
-
-      if (cabangUuid) {
-        const cabang = await prisma.cabang.findUnique({ where: { uuid: cabangUuid } });
-        if (!cabang) {
-          return res.status(404).json({ message: "Cabang tidak ditemukan" });
-        }
+      if (cabangUuid && cabangUuid !== scope.cabangId) {
+        return res.status(403).json({
+          message: "Akses ditolak: Anda hanya dapat membuat akun di wilayah/cabang Anda sendiri.",
+        });
       }
-  
-      const existing = await prisma.akun.findFirst({
-        where: {
-          OR: [{ email }, { username }],
+      if (Array.isArray(roleUuids) && (await containsSuperAdminRole(roleUuids))) {
+        return res.status(403).json({
+          message: "Akses ditolak: Hanya Super Admin (DPP) yang dapat memberikan role tingkat Nasional.",
+        });
+      }
+    }
+
+    if (effectiveCabangUuid) {
+      const cabang = await prisma.cabang.findUnique({
+        where: { uuid: effectiveCabangUuid },
+      });
+      if (!cabang) {
+        return res.status(404).json({ message: "Cabang tidak ditemukan" });
+      }
+    }
+
+    const existing = await prisma.akun.findFirst({
+      where: {
+        OR: [{ email }, { username }],
+      },
+    });
+
+    if (existing) {
+      return res.status(409).json({
+        message: "Email atau username sudah terdaftar",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const akun = await prisma.$transaction(async (tx) => {
+      const created = await tx.akun.create({
+        data: {
+          email,
+          username,
+          password: hashedPassword,
+          statusAkun: "ACTIVE",
+          sumberPendaftaran: "CMS_MANUAL",
+          anggotaUuid,
+          cabangUuid: effectiveCabangUuid,
         },
       });
-  
-      if (existing) {
-        return res.status(409).json({
-          message: "Email atau username sudah terdaftar",
-        });
-      }
-  
-      const hashedPassword = await bcrypt.hash(password, 10);
-  
-      const akun = await prisma.$transaction(async (tx) => {
-        const created = await tx.akun.create({
-          data: {
-            email,
-            username,
-            password: hashedPassword,
-            sumberPendaftaran: "CMS_MANUAL",
-            anggotaUuid,
-            cabangUuid,
+
+      if (roleUuids && Array.isArray(roleUuids) && roleUuids.length > 0) {
+        const rolesData = roleUuids.map((roleUuid: string) => ({
+          akunUuid: created.uuid,
+          roleUuid,
+        }));
+        await tx.akunRole.createMany({ data: rolesData });
+      } else {
+        const roleUser = await tx.role.findFirst({
+          where: {
+            namaRole: { in: ["USER", "MEMBER"], mode: "insensitive" },
+            statusRole: "ACTIVE",
           },
         });
-  
-        if (roleUuids && Array.isArray(roleUuids) && roleUuids.length > 0) {
-          // Add provided roles
-          const rolesData = roleUuids.map((uuid: string) => ({
-            akunUuid: created.uuid,
-            roleUuid: uuid,
-          }));
-          await tx.akunRole.createMany({ data: rolesData });
-        } else {
-          // Default to USER role if no roles provided
-          const roleUser = await tx.role.findUnique({
-            where: { namaRole: "USER" },
+
+        if (roleUser) {
+          await tx.akunRole.create({
+            data: {
+              akunUuid: created.uuid,
+              roleUuid: roleUser.uuid,
+            },
           });
-          
-          if (roleUser) {
-            await tx.akunRole.create({
-              data: {
-                akunUuid: created.uuid,
-                roleUuid: roleUser.uuid,
-              },
-            });
-          }
         }
-  
-        return created;
-      });
+      }
+
+      return created;
+    });
 
     const { password: _, ...safeAkun } = akun;
 
     res.status(201).json(safeAkun);
   } catch (error: any) {
-    res.status(500).json({
+    res.status(error?.statusCode || 500).json({
       message: error.message || "Failed to create akun",
     });
   }
@@ -283,79 +400,124 @@ export const getAkunByIdentifier = async (
 ////////////////////////////////////////////////////
 // UPDATE AKUN
 ////////////////////////////////////////////////////
-  export const updateAkun = async (req: Request, res: Response) => {
-    try {
-      const uuid = String(req.params.uuid);
-      const { email, username, password, statusAkun, cabangUuid, roleUuids } = req.body;
+export const updateAkun = async (req: Request, res: Response) => {
+  try {
+    const uuid = String(req.params.uuid);
+    const { email, username, password, statusAkun, cabangUuid, roleUuids } = req.body;
+    const scope = req.scope;
 
-      if (cabangUuid) {
-        const cabang = await prisma.cabang.findUnique({ where: { uuid: cabangUuid } });
-        if (!cabang) {
-          return res.status(404).json({ message: "Cabang tidak ditemukan" });
-        }
+    const targetAkun = await prisma.akun.findUnique({
+      where: { uuid },
+      include: {
+        anggota: { select: { cabangUuid: true } },
+        roles: {
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!targetAkun) {
+      return res.status(404).json({ message: "Akun tidak ditemukan" });
+    }
+
+    if (!scope?.isSuperAdmin) {
+      if (isTargetAkunSuperAdmin(targetAkun)) {
+        return res.status(403).json({
+          message: "Akses ditolak: Anda tidak berhak mengubah akun Super Admin (DPP).",
+        });
       }
 
-      let hashedPassword: string | undefined;
-      if (password) {
-        hashedPassword = await bcrypt.hash(password, 10);
-      }
-
-      // cabangUuid: null = lepas tautan cabang, undefined = tidak diubah
-      const data: any = {
-        email,
-        username,
-        statusAkun,
-        cabangUuid,
-      };
-  
-      if (hashedPassword) {
-        data.password = hashedPassword;
-      }
-  
-      Object.keys(data).forEach(
-        (key) => data[key] === undefined && delete data[key]
+      assertCanWriteCabangItem(
+        scope,
+        targetAkun.cabangUuid ?? targetAkun.anggota?.cabangUuid ?? null,
+        "akun",
       );
-  
-      const updated = await prisma.$transaction(async (tx) => {
-        const result = await tx.akun.update({
-          where: { uuid },
-          data,
+
+      if (cabangUuid && cabangUuid !== scope?.cabangId) {
+        return res.status(403).json({
+          message: "Akses ditolak: Anda tidak dapat memindahkan akun ke wilayah/cabang lain.",
+        });
+      }
+
+      if (Array.isArray(roleUuids) && (await containsSuperAdminRole(roleUuids))) {
+        return res.status(403).json({
+          message: "Akses ditolak: Hanya Super Admin (DPP) yang dapat memberikan role tingkat Nasional.",
+        });
+      }
+    }
+
+    if (cabangUuid) {
+      const cabang = await prisma.cabang.findUnique({ where: { uuid: cabangUuid } });
+      if (!cabang) {
+        return res.status(404).json({ message: "Cabang tidak ditemukan" });
+      }
+    }
+
+    let hashedPassword: string | undefined;
+    if (password) {
+      hashedPassword = await bcrypt.hash(password, 10);
+    }
+
+    // cabangUuid: null = lepas tautan cabang, undefined = tidak diubah
+    const data: any = {
+      email,
+      username,
+      statusAkun,
+      cabangUuid,
+    };
+
+    if (hashedPassword) {
+      data.password = hashedPassword;
+    }
+
+    Object.keys(data).forEach(
+      (key) => data[key] === undefined && delete data[key]
+    );
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const result = await tx.akun.update({
+        where: { uuid },
+        data,
+      });
+
+      if (roleUuids && Array.isArray(roleUuids)) {
+        await tx.akunRole.deleteMany({
+          where: { akunUuid: uuid },
         });
 
-        if (roleUuids && Array.isArray(roleUuids)) {
-          // Delete old roles
-          await tx.akunRole.deleteMany({
-            where: { akunUuid: uuid },
-          });
-
-          // Insert new roles
-          if (roleUuids.length > 0) {
-            const rolesData = roleUuids.map((roleUuid: string) => ({
-              akunUuid: uuid,
-              roleUuid: roleUuid,
-            }));
-            await tx.akunRole.createMany({ data: rolesData });
-          }
+        if (roleUuids.length > 0) {
+          const rolesData = roleUuids.map((roleUuid: string) => ({
+            akunUuid: uuid,
+            roleUuid: roleUuid,
+          }));
+          await tx.akunRole.createMany({ data: rolesData });
         }
-        return result;
-      });
-  
-      // Cabut seluruh sesi aktif bila status, password, role, atau cabang diubah oleh admin
-      const shouldRevokeSessions =
-        Boolean(hashedPassword) ||
-        (statusAkun !== undefined && statusAkun !== "ACTIVE") ||
-        Array.isArray(roleUuids) ||
-        cabangUuid !== undefined;
-
-      if (shouldRevokeSessions) {
-        await revokeAllUserSessions(uuid);
       }
+      return result;
+    });
 
-      const { password: _, ...safeAkun } = updated;
+    // Cabut seluruh sesi aktif bila status, password, role, atau cabang diubah oleh admin
+    const shouldRevokeSessions =
+      Boolean(hashedPassword) ||
+      (statusAkun !== undefined && statusAkun !== "ACTIVE") ||
+      Array.isArray(roleUuids) ||
+      cabangUuid !== undefined;
+
+    if (shouldRevokeSessions) {
+      await revokeAllUserSessions(uuid);
+    }
+
+    const { password: _, ...safeAkun } = updated;
 
     res.json(safeAkun);
   } catch (error: any) {
-    res.status(500).json({
+    res.status(error?.statusCode || 500).json({
       message: error.message || "Failed to update akun",
     });
   }
@@ -367,6 +529,47 @@ export const getAkunByIdentifier = async (
 export const deleteAkun = async (req: Request, res: Response) => {
   try {
     const uuid = req.params.uuid as string;
+    const scope = req.scope;
+
+    if (uuid === req.user?.sub) {
+      return res.status(400).json({
+        message: "Anda tidak dapat menonaktifkan akun Anda sendiri.",
+      });
+    }
+
+    const targetAkun = await prisma.akun.findUnique({
+      where: { uuid },
+      include: {
+        anggota: { select: { cabangUuid: true } },
+        roles: {
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!targetAkun) {
+      return res.status(404).json({ message: "Akun tidak ditemukan" });
+    }
+
+    if (!scope?.isSuperAdmin) {
+      if (isTargetAkunSuperAdmin(targetAkun)) {
+        return res.status(403).json({
+          message: "Akses ditolak: Anda tidak berhak menonaktifkan akun Super Admin (DPP).",
+        });
+      }
+
+      assertCanWriteCabangItem(
+        scope,
+        targetAkun.cabangUuid ?? targetAkun.anggota?.cabangUuid ?? null,
+        "akun",
+      );
+    }
 
     await prisma.akun.update({
       where: { uuid },
@@ -376,7 +579,9 @@ export const deleteAkun = async (req: Request, res: Response) => {
     await revokeAllUserSessions(uuid);
 
     res.json({ message: "Akun dinonaktifkan" });
-  } catch {
-    res.status(500).json({ message: "Failed to delete akun" });
+  } catch (error: any) {
+    res
+      .status(error?.statusCode || 500)
+      .json({ message: error?.message || "Failed to delete akun" });
   }
 };

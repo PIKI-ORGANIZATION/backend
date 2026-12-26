@@ -44,15 +44,10 @@ const baseFormPengaduanSchema = z.object({
 ////////////////////////////////////////////////////
 // CREATE
 ////////////////////////////////////////////////////
-export const createFormPengaduanSchema = z.any().superRefine((val, ctx) => {
-  if (Array.isArray(val)) {
-    const res = z.array(baseFormPengaduanSchema).min(1).safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  } else {
-    const res = baseFormPengaduanSchema.safeParse(val);
-    if (!res.success) res.error.issues.forEach(i => ctx.addIssue(i));
-  }
-});
+export const createFormPengaduanSchema = z.union([
+  baseFormPengaduanSchema,
+  z.array(baseFormPengaduanSchema).min(1),
+]);
 
 ////////////////////////////////////////////////////
 // UPDATE

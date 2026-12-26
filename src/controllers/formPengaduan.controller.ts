@@ -81,7 +81,7 @@ export const getFormPengaduan = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 export const getFormPengaduanById = async (req: Request, res: Response) => {
   try {
-    const uuid = req.params.uuid;
+    const uuid = String(req.params.uuid);
     const scope = req.scope;
 
     if (!scope?.isAdmin) {
@@ -132,7 +132,7 @@ export const createFormPengaduan = async (req: Request, res: Response) => {
 ////////////////////////////////////////////////////
 export const updateFormPengaduan = async (req: Request, res: Response) => {
   try {
-    const uuid = req.params.uuid;
+    const uuid = String(req.params.uuid);
     const userUuid = req.user?.sub;
     const scope = req.scope;
 

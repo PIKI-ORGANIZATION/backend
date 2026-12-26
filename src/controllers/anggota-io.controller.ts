@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import { anggotaQueue } from "../queue/anggota.queue";
 import { prisma } from "../config/prisma";
+import redisClient from "../config/redis";
 import {
   IMPORTS_DIR,
   buildErrorReportXlsx,
@@ -17,7 +18,7 @@ import {
   createMemberFromCms,
 } from "../services/memberOnboarding.service";
 
-const EXPORTS_DIR = path.resolve(process.cwd(), "uploads", "exports");
+const EXPORTS_DIR = path.resolve(process.cwd(), "storage", "private", "exports");
 
 ////////////////////////////////////////////////////
 // EXPORT: Enqueue export job
@@ -47,6 +48,7 @@ export const exportAnggotas = async (req: Request, res: Response) => {
       angkatanFrom,
       angkatanTo,
       scope: req.scope,
+      requestedBy: req.user?.sub ?? null,
     });
 
     res.json({ jobId: job.id, message: "Export job queued" });
@@ -65,6 +67,15 @@ export const getExportStatus = async (req: Request, res: Response) => {
 
     if (!job) {
       res.status(404).json({ error: "Job not found" });
+      return;
+    }
+
+    if (
+      !req.scope?.isSuperAdmin &&
+      job.data?.requestedBy &&
+      job.data.requestedBy !== req.user?.sub
+    ) {
+      res.status(403).json({ error: "Akses ditolak untuk status job ini" });
       return;
     }
 
@@ -90,9 +101,21 @@ export const downloadExport = async (req: Request, res: Response) => {
   try {
     const { filename } = req.params as { filename: string };
 
-    if (!/^anggota-export-\d+\.xlsx$/.test(filename)) {
+    if (!/^anggota-export-\d+(?:-[a-f0-9]+)?\.xlsx$/.test(filename)) {
       res.status(400).json({ error: "Invalid filename" });
       return;
+    }
+
+    if (!req.scope?.isSuperAdmin) {
+      const ownerId = redisClient.isOpen
+        ? await redisClient.get(`export:owner:${filename}`).catch(() => null)
+        : null;
+      if (!ownerId || ownerId !== req.user?.sub) {
+        res.status(403).json({
+          error: "Akses ditolak: Anda hanya dapat mengunduh hasil export milik Anda sendiri.",
+        });
+        return;
+      }
     }
 
     const filepath = path.join(EXPORTS_DIR, filename);
@@ -537,29 +560,103 @@ export const createCmsAnggota = async (req: Request, res: Response) => {
     const body = req.body;
     const scope = req.scope;
 
-    // Enforcement scope untuk non-superadmin (DPD / DPC)
+    // Enforcement scope ketat untuk non-superadmin (DPD / DPC) — cegah bypass saat kode wilayah dikosongkan
+    let scopedKodeProvinsi = body.kode_provinsi;
+    let scopedKodeKabupaten = body.kode_kabupaten;
+    let scopedCabangUuid = body.cabangUuid;
+    let scopedDpc = body.dpc;
+    let scopedDpd = body.dpd;
+
     if (scope && !scope.isSuperAdmin) {
-      if (
-        scope.tingkat === "DPC" &&
-        scope.kodeKabupaten &&
-        body.kode_kabupaten &&
-        body.kode_kabupaten !== scope.kodeKabupaten
-      ) {
+      if (scope.tingkat === "DPC") {
+        if (!scope.kodeKabupaten && !scope.cabangId) {
+          res.status(403).json({
+            success: false,
+            message: "Akun DPC Anda belum terhubung ke kode wilayah resmi.",
+          });
+          return;
+        }
+        if (
+          scope.kodeKabupaten &&
+          body.kode_kabupaten &&
+          body.kode_kabupaten !== scope.kodeKabupaten
+        ) {
+          res.status(403).json({
+            success: false,
+            message: "Anda hanya dapat menambahkan anggota di wilayah DPC Anda.",
+          });
+          return;
+        }
+        if (
+          scope.cabangId &&
+          body.cabangUuid &&
+          body.cabangUuid !== scope.cabangId
+        ) {
+          res.status(403).json({
+            success: false,
+            message: "Anda hanya dapat menambahkan anggota di cabang DPC Anda.",
+          });
+          return;
+        }
+        // Kunci kode wilayah dan cabang ke DPC milik admin
+        scopedKodeKabupaten = scope.kodeKabupaten || body.kode_kabupaten;
+        scopedKodeProvinsi = scope.kodeProvinsi || body.kode_provinsi;
+        scopedCabangUuid = scope.cabangId || body.cabangUuid;
+        if (scope.dpcId) {
+          const ownDpc = await prisma.dpdDpc.findUnique({
+            where: { id: scope.dpcId },
+            select: { dpc: true, dpd: true },
+          });
+          if (ownDpc?.dpc) scopedDpc = ownDpc.dpc;
+          if (ownDpc?.dpd) scopedDpd = ownDpc.dpd;
+        }
+      } else if (scope.tingkat === "DPD") {
+        if (!scope.kodeProvinsi) {
+          res.status(403).json({
+            success: false,
+            message: "Akun DPD Anda belum terhubung ke kode provinsi resmi.",
+          });
+          return;
+        }
+        if (body.kode_provinsi && body.kode_provinsi !== scope.kodeProvinsi) {
+          res.status(403).json({
+            success: false,
+            message: "Anda hanya dapat menambahkan anggota di provinsi DPD Anda.",
+          });
+          return;
+        }
+        if (body.kode_kabupaten && !String(body.kode_kabupaten).startsWith(`${scope.kodeProvinsi}.`)) {
+          res.status(403).json({
+            success: false,
+            message: "Kabupaten/kota di luar cakupan provinsi DPD Anda.",
+          });
+          return;
+        }
+        if (body.cabangUuid) {
+          const targetCabang = await prisma.cabang.findFirst({
+            where: {
+              uuid: body.cabangUuid,
+              OR: [
+                { uuid: scope.cabangId || undefined },
+                { dpdRef: { is: { kodeProvinsi: scope.kodeProvinsi } } },
+                { dpcRef: { is: { kode_provinsi: scope.kodeProvinsi } } },
+              ],
+            },
+            select: { uuid: true },
+          });
+          if (!targetCabang) {
+            res.status(403).json({
+              success: false,
+              message: "Cabang yang dipilih berada di luar provinsi DPD Anda.",
+            });
+            return;
+          }
+        }
+        scopedKodeProvinsi = scope.kodeProvinsi;
+      } else {
         res.status(403).json({
           success: false,
-          message: "Anda hanya dapat menambahkan anggota di wilayah DPC Anda.",
-        });
-        return;
-      }
-      if (
-        scope.tingkat === "DPD" &&
-        scope.kodeProvinsi &&
-        body.kode_provinsi &&
-        body.kode_provinsi !== scope.kodeProvinsi
-      ) {
-        res.status(403).json({
-          success: false,
-          message: "Anda hanya dapat menambahkan anggota di provinsi DPD Anda.",
+          message: "Akun admin Anda belum ditugaskan ke wilayah DPP, DPD, atau DPC.",
         });
         return;
       }
@@ -577,11 +674,11 @@ export const createCmsAnggota = async (req: Request, res: Response) => {
       bidangProfesi: body.bidangProfesi,
       pekerjaan: body.pekerjaan,
       motivasiBergabung: body.motivasiBergabung,
-      dpc: body.dpc,
-      dpd: body.dpd,
-      kode_provinsi: body.kode_provinsi,
-      kode_kabupaten: body.kode_kabupaten,
-      cabangUuid: body.cabangUuid,
+      dpc: scopedDpc,
+      dpd: scopedDpd,
+      kode_provinsi: scopedKodeProvinsi,
+      kode_kabupaten: scopedKodeKabupaten,
+      cabangUuid: scopedCabangUuid,
       customNoKta: body.customNoKta,
       source: "CMS_MANUAL",
       activationMode: body.activationMode || "DIRECT_ACTIVE",
@@ -618,6 +715,15 @@ export const getJobStatus = async (req: Request, res: Response) => {
 
     if (!job) {
       res.status(404).json({ error: "Job not found" });
+      return;
+    }
+
+    if (
+      !req.scope?.isSuperAdmin &&
+      job.data?.requestedBy &&
+      job.data.requestedBy !== req.user?.sub
+    ) {
+      res.status(403).json({ error: "Akses ditolak untuk status job ini" });
       return;
     }
 

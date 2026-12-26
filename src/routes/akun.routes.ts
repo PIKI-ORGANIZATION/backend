@@ -16,18 +16,14 @@ import { optionalAuthenticate } from '../middlewares/optionalAuthenticate.middle
 
 const router = Router();
 
-router.get("/", optionalAuthenticate, scope, authorize("AKUN_READ"), getAkuns);
-router.get("/:uuid", authenticate, authorize("AKUN_READ"), getAkunById);
-router.get("/identifier/:identifier", authenticate, authorize("AKUN_READ"), getAkunByIdentifier);
+router.get("/", authenticate, scope, authorize("AKUN_READ", "MANAGE_ALL_CABANG"), getAkuns);
+router.get("/identifier/:identifier", authenticate, scope, authorize("AKUN_READ", "MANAGE_ALL_CABANG"), getAkunByIdentifier);
+router.get("/:uuid", authenticate, scope, authorize("AKUN_READ", "MANAGE_ALL_CABANG"), getAkunById);
 
-// untuk admin atau super admin DPP bisa create 1 atau beberapa akun baru dengan role USER,
-// misal untuk anggota baru yang belum punya akun, atau untuk admin lain 
-// yang butuh akses ke dashboard admin. Jadi endpoint ini tidak untuk self register, tapi untuk create akun oleh admin. 
-// Untuk self register tetap di auth.controller.ts dengan endpoint /register tanpa perlu authenticate jsonwebtoken, 
-// karena untuk self register kan belum punya akun.
-router.post("/", authenticate, authorize("AKUN_CREATE"), validate(createAkunSchema), createAkun);
+// Endpoint pembuatan akun oleh admin (bukan self-register publik)
+router.post("/", authenticate, scope, authorize("AKUN_CREATE", "MANAGE_ALL_CABANG"), validate(createAkunSchema), createAkun);
 
-router.post("/:uuid/update", authenticate, authorize("AKUN_UPDATE"), validate(updateAkunSchema), updateAkun);
-router.post("/:uuid/delete", authenticate, authorize("AKUN_DELETE"), deleteAkun);
+router.post("/:uuid/update", authenticate, scope, authorize("AKUN_UPDATE", "MANAGE_ALL_CABANG"), validate(updateAkunSchema), updateAkun);
+router.post("/:uuid/delete", authenticate, scope, authorize("AKUN_DELETE", "MANAGE_ALL_CABANG"), deleteAkun);
 
 export default router;

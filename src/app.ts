@@ -7,6 +7,7 @@ import { errorHandler } from './middlewares/error.middleware';
 import { env } from './config/env';
 
 const app = express();
+app.set('trust proxy', 1);
 
 const allowedOrigins = env.CORS_ORIGIN.split(',')
   .map((origin) => origin.trim())
@@ -134,6 +135,11 @@ app.use('/api/v1/upload', uploadRoutes);
 app.use('/api/v1/master', masterRoutes);
 app.use('/api/v1/galeri', galeriRoutes);
 app.use('/api/v1/kta', ktaRoutes);
+
+// Blokir akses publik ke direktori sensitif (fallback defense-in-depth)
+app.use(['/uploads/imports', '/uploads/exports'], (_req, res) => {
+  return res.status(404).json({ message: 'Not found' });
+});
 
 // Serve uploaded files
 app.use('/uploads', express.static(path.resolve(process.cwd(), 'uploads')));

@@ -18,12 +18,12 @@ const router = Router();
 
 router.get("/", optionalAuthenticate, scope, getJabatan);
 
-router.get("/:uuid", authenticate, authorize("CABANG_READ", "MANAGE_ALL_CABANG"), getJabatanById);
+router.get("/:uuid", authenticate, authorize("CABANG_READ", "STRUKTUR_READ", "MANAGE_ALL_CABANG"), getJabatanById);
 
-router.post("/", authenticate, authorize("CABANG_CREATE", "MANAGE_ALL_CABANG"), validate(createJabatanSchema), createJabatan);
+router.post("/", authenticate, authorize("MANAGE_ALL_CABANG"), validate(createJabatanSchema), createJabatan);
 
-router.post("/:uuid/update", authenticate, authorize("CABANG_UPDATE", "MANAGE_ALL_CABANG"), validate(updateJabatanSchema), updateJabatan);
+router.post("/:uuid/update", authenticate, authorize("MANAGE_ALL_CABANG"), validate(updateJabatanSchema), updateJabatan);
 
-router.post("/:uuid/delete", authenticate, authorize("CABANG_DELETE", "MANAGE_ALL_CABANG"), deleteJabatan);
+router.post("/:uuid/delete", authenticate, authorize("MANAGE_ALL_CABANG"), deleteJabatan);
 
 export default router;

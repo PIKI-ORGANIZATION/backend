@@ -12,7 +12,12 @@ import {
   normalizeWilayahKey,
 } from "./memberOnboarding.service";
 
-export const IMPORTS_DIR = path.resolve(process.cwd(), "uploads", "imports");
+export const IMPORTS_DIR = path.resolve(
+  process.cwd(),
+  "storage",
+  "private",
+  "imports",
+);
 if (!fs.existsSync(IMPORTS_DIR)) {
   fs.mkdirSync(IMPORTS_DIR, { recursive: true });
 }

@@ -5,6 +5,7 @@ import {
   deactivateCabangForWilayah,
   ensureCabangForDpd,
 } from "./cabangSync.service";
+import { invalidateWilayahStatsCache } from "./publicWilayahStats.service";
 
 const httpError = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
@@ -43,13 +44,60 @@ const cekKodeProvinsiTersedia = async (kodeProvinsi: string, kecualiId?: string)
 
 export const getDpdList = async (
   scope: RequestScope,
-  { search, currentPage, pageSize }: { search?: string; currentPage: number; pageSize: number }
+  {
+    search,
+    status,
+    profileStatus,
+    currentPage,
+    pageSize,
+  }: {
+    search?: string;
+    status?: string;
+    profileStatus?: string;
+    currentPage: number;
+    pageSize: number;
+  }
 ) => {
+  const statusUpper = (status || "").trim().toUpperCase();
+  const statusCond =
+    statusUpper === "CARETAKER"
+      ? { keterangan: { contains: "caretaker", mode: "insensitive" as const } }
+      : statusUpper === "DEFINITIF"
+        ? {
+            OR: [
+              { keterangan: null },
+              { keterangan: "" },
+              {
+                NOT: {
+                  keterangan: {
+                    contains: "caretaker",
+                    mode: "insensitive" as const,
+                  },
+                },
+              },
+            ],
+          }
+        : {};
+
+  const profileCond =
+    profileStatus === "complete"
+      ? { cabang: { is: { isProfileComplete: true } } }
+      : profileStatus === "incomplete"
+        ? {
+            OR: [
+              { cabang: { is: null } },
+              { cabang: { is: { isProfileComplete: false } } },
+            ],
+          }
+        : {};
+
   // AND agar filter hierarki tidak tertimpa filter lain
   const where = {
     AND: [
       { deletedAt: null },
       getScopeWhere(scope),
+      statusCond,
+      profileCond,
       search
         ? {
             OR: [
@@ -105,7 +153,7 @@ export const createDpd = async (data: CreateDpdInput, actorUuid?: string) => {
   const dpd = await getNamaProvinsi(data.kodeProvinsi);
   await cekKodeProvinsiTersedia(data.kodeProvinsi);
 
-  return await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const created = await tx.dpd.create({
       data: {
         ...data,
@@ -129,6 +177,8 @@ export const createDpd = async (data: CreateDpdInput, actorUuid?: string) => {
       },
     });
   });
+  invalidateWilayahStatsCache();
+  return result;
 };
 
 export const updateDpd = async (
@@ -146,7 +196,7 @@ export const updateDpd = async (
     await cekKodeProvinsiTersedia(data.kodeProvinsi, id);
   }
 
-  return await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const updated = await tx.dpd.update({
       where: { id },
       data: {
@@ -170,13 +220,15 @@ export const updateDpd = async (
       },
     });
   });
+  invalidateWilayahStatsCache();
+  return result;
 };
 
 export const softDeleteDpd = async (id: string, actorUuid?: string) => {
   const existing = await prisma.dpd.findFirst({ where: { id, deletedAt: null } });
   if (!existing) throw httpError(404, "Data DPD tidak ditemukan");
 
-  return await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const deleted = await tx.dpd.update({
       where: { id },
       data: {
@@ -187,4 +239,6 @@ export const softDeleteDpd = async (id: string, actorUuid?: string) => {
     await deactivateCabangForWilayah(tx, { dpdId: id }, actorUuid);
     return deleted;
   });
+  invalidateWilayahStatsCache();
+  return result;
 };

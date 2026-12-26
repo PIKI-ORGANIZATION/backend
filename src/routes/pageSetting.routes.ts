@@ -22,11 +22,11 @@ router.get('/bulk', getBulkPageSettings);
 router.get('/key/:key', getPageSettingByKey);
 
 // Admin: CRUD
-router.get('/', authenticate, authorize("MANAGE_PAGE_SETTINGS", "MANAGE_ALL_CABANG"), getPageSetting);
-router.get('/:uuid', authenticate, authorize("MANAGE_PAGE_SETTINGS", "MANAGE_ALL_CABANG"), getPageSettingById);
+router.get('/', authenticate, authorize("APP_SETTING_MANAGE", "MANAGE_ALL_CABANG"), getPageSetting);
+router.get('/:uuid', authenticate, authorize("APP_SETTING_MANAGE", "MANAGE_ALL_CABANG"), getPageSettingById);
 
-router.post('/', authenticate, authorize("MANAGE_PAGE_SETTINGS", "MANAGE_ALL_CABANG"), validate(createPageSettingSchema), createPageSetting);
-router.post('/:uuid/update', authenticate, authorize("MANAGE_PAGE_SETTINGS", "MANAGE_ALL_CABANG"), validate(updatePageSettingSchema), updatePageSetting);
-router.post('/:uuid/delete', authenticate, authorize("MANAGE_PAGE_SETTINGS", "MANAGE_ALL_CABANG"), deletePageSetting);
+router.post('/', authenticate, authorize("APP_SETTING_MANAGE", "MANAGE_ALL_CABANG"), validate(createPageSettingSchema), createPageSetting);
+router.post('/:uuid/update', authenticate, authorize("APP_SETTING_MANAGE", "MANAGE_ALL_CABANG"), validate(updatePageSettingSchema), updatePageSetting);
+router.post('/:uuid/delete', authenticate, authorize("APP_SETTING_MANAGE", "MANAGE_ALL_CABANG"), deletePageSetting);
 
 export default router;

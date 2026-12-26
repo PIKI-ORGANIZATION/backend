@@ -32,23 +32,12 @@ export const scope = async (
     const roles: string[] = Array.isArray((user as any)?.roles)
       ? (user as any).roles
       : [];
-    const hasAdminRole = roles.some((r) =>
-      [
-        "SUPER_ADMIN",
-        "ADMIN_CABANG",
-        "KETUA_CABANG",
-        "ADMIN_DPP",
-        "ADMIN_DPD",
-        "ADMIN_DPC",
-      ].includes(String(r).toUpperCase())
+    const hasAdminRole = roles.some(
+      (r) => !["USER", "MEMBER"].includes(String(r).toUpperCase())
     );
 
     const isSuperAdmin = permissions.includes("MANAGE_ALL_CABANG");
-    const isAdmin =
-      user?.isFromAdmin === true ||
-      isSuperAdmin ||
-      hasAdminRole ||
-      permissions.length > 0;
+    const isAdmin = isSuperAdmin || hasAdminRole || permissions.length > 0;
 
     let kodeProvinsi: string | null = null;
     let kodeKabupaten: string | null = null;
@@ -135,10 +124,13 @@ export const buildAnggotaScopeWhere = async (
         orConditions.push({ cabangUuid: scope.cabangId });
       }
 
+      // Hanya cari registrasi orphan (punya anggotaUuid tapi belum tertaut ke Akun),
+      // karena registrasi yang tertaut Akun sudah tercakup relasi akun.registrasiList di atas.
       const regRows = await prisma.registrasi.findMany({
         where: {
           kode_kabupaten: scope.kodeKabupaten,
           anggotaUuid: { not: null },
+          akunUuid: null,
         },
         select: { anggotaUuid: true },
       });
@@ -198,6 +190,7 @@ export const buildAnggotaScopeWhere = async (
         where: {
           kode_provinsi: scope.kodeProvinsi,
           anggotaUuid: { not: null },
+          akunUuid: null,
         },
         select: { anggotaUuid: true },
       });

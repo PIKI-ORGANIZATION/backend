@@ -9,10 +9,12 @@ import {
 
 export const getDpdDpcListHandler = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { search, kode_provinsi, currentPage, pageSize } = req.query;
+    const { search, kode_provinsi, status, profileStatus, currentPage, pageSize } = req.query;
     const result = await dpdDpcService.getDpdDpcList(req.scope!, {
       search: search as string,
       kode_provinsi: kode_provinsi as string,
+      status: typeof status === "string" ? status : undefined,
+      profileStatus: typeof profileStatus === "string" ? profileStatus : undefined,
       currentPage: Math.max(Number(currentPage) || 1, 1),
       pageSize: Math.min(Math.max(Number(pageSize) || 10, 1), 100),
     });
