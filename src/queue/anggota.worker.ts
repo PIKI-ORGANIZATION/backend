@@ -4,6 +4,11 @@ import bullmqRedis from "../config/bullmqRedis";
 import redisClient from "../config/redis";
 import { prisma } from "../config/prisma";
 import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
+import {
+  buildDemografiFilterConditions,
+  computeAgeYears,
+  parseAnggotaDemografiFilter,
+} from "../services/anggotaFilter.service";
 import ExcelJS from "exceljs";
 import path from "path";
 import fs from "fs";
@@ -26,6 +31,7 @@ const EXPORT_COLUMNS = [
   { header: "Nama Panggil", key: "namaPanggil", width: 18 },
   { header: "Tempat Lahir", key: "tempatLahir", width: 18 },
   { header: "Tanggal Lahir", key: "tanggalLahir", width: 15 },
+  { header: "Usia (Tahun)", key: "usia", width: 13 },
   { header: "Alamat", key: "alamat", width: 35 },
   { header: "Angkatan", key: "angkatan", width: 12 },
   { header: "Pendidikan", key: "pendidikan", width: 20 },
@@ -39,6 +45,7 @@ const EXPORT_COLUMNS = [
   { header: "Instagram", key: "instagram", width: 18 },
   { header: "Facebook", key: "facebook", width: 18 },
   { header: "Status Keanggotaan", key: "statusKeanggotaan", width: 18 },
+  { header: "Sumber Pendaftaran", key: "sumberPendaftaran", width: 20 },
   { header: "Approved DPC", key: "approvedDPC", width: 14 },
   { header: "Approved DPP", key: "approvedDPP", width: 14 },
 ];
@@ -75,7 +82,16 @@ async function buildAnggotaWhere(data: any) {
     return null;
   };
 
-  for (const f of ["pekerjaanUuid", "pendidikanUuid", "bidangStudiUuid", "bidangMinatUuid", "cabangUuid"]) {
+  const demografiFilters = parseAnggotaDemografiFilter(data);
+  const demografiConds = await buildDemografiFilterConditions(
+    demografiFilters,
+    { includeWilayah: true },
+  );
+  if (demografiConds.length > 0) {
+    andConditions.push(...demografiConds);
+  }
+
+  for (const f of ["bidangStudiUuid", "bidangMinatUuid", "cabangUuid"]) {
     const cond = buildUuidCond(f, data[f]);
     if (cond) andConditions.push(cond);
   }
@@ -153,6 +169,7 @@ new Worker(
           namaPanggil: s.namaPanggil || "",
           tempatLahir: s.tempatLahir || "",
           tanggalLahir: s.tanggalLahir ? new Date(s.tanggalLahir).toLocaleDateString("id-ID") : "",
+          usia: s.tanggalLahir ? computeAgeYears(new Date(s.tanggalLahir)) : "",
           alamat: s.alamat || "",
           angkatan: s.angkatan || "",
           pendidikan: s.pendidikanRef?.nama || "",
@@ -166,6 +183,7 @@ new Worker(
           instagram: s.instagram || "",
           facebook: s.facebook || "",
           statusKeanggotaan: s.statusKeanggotaan,
+          sumberPendaftaran: s.sumberPendaftaran || "WEB_REGISTRASI",
           approvedDPC: s.isApprovedByDPC ? "Ya" : "Tidak",
           approvedDPP: s.isApprovedByDPP ? "Ya" : "Tidak",
         });
