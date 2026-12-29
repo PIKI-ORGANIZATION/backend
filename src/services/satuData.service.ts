@@ -4,7 +4,15 @@ import {
   buildAnggotaScopeWhere,
   buildCabangRelationScopeWhere,
 } from "../middlewares/scope.middleware";
-import { getPublicWilayahStats } from "./publicWilayahStats.service";
+import {
+  buildScopedDemografiWhere,
+  computeAgeYears,
+  parseAnggotaDemografiFilter,
+} from "./anggotaFilter.service";
+import {
+  getPublicWilayahStats,
+  getWilayahStatsWithMaps,
+} from "./publicWilayahStats.service";
 
 const ANGGOTA_TERVERIFIKASI = { isApprovedByDPC: true, isApprovedByDPP: true };
 
@@ -184,6 +192,556 @@ export const getSatuDataAdmin = async (scope?: RequestScope) => {
     },
     // Peta sebaran nasional hanya untuk DPP
     wilayah: scope?.isSuperAdmin ? (await getPublicWilayahStats()).summary : null,
+  };
+};
+
+const PENDIDIKAN_RANK_PATTERNS: Array<{ re: RegExp; rank: number }> = [
+  { re: /\b(sd|smp)\b/i, rank: 1 },
+  { re: /\b(sma|smk|ma|sederajat)\b/i, rank: 2 },
+  { re: /\b(d1|d2|d3|diploma)\b/i, rank: 3 },
+  { re: /\b(s1|d4|sarjana)\b/i, rank: 4 },
+  { re: /\b(s2|magister|master)\b/i, rank: 5 },
+  { re: /\b(s3|doktor|doktoral|phd)\b/i, rank: 6 },
+];
+
+function getPendidikanRank(nama: string): number {
+  for (const item of PENDIDIKAN_RANK_PATTERNS) {
+    if (item.re.test(nama)) return item.rank;
+  }
+  return 99;
+}
+
+const AGE_BUCKETS = [
+  { key: "UNDER_20", label: "< 20 th", min: 0, max: 19 },
+  { key: "20_25", label: "20-25 th", min: 20, max: 25 },
+  { key: "26_35", label: "26-35 th", min: 26, max: 35 },
+  { key: "36_45", label: "36-45 th", min: 36, max: 45 },
+  { key: "46_55", label: "46-55 th", min: 46, max: 55 },
+  { key: "56_PLUS", label: "56+ th", min: 56, max: null },
+] as const;
+
+/**
+ * Satu Data Demografi (CMS): agregasi multi-filter anggota sesuai hierarki RBAC (DPP > DPD > DPC).
+ * Mendukung kombinasi filter pendidikan, rentang usia, bidang profesi, pekerjaan, wilayah, status, & sumber pendaftaran.
+ */
+export const getSatuDataDemografiAdmin = async (
+  scope?: RequestScope,
+  query?: Record<string, any>,
+) => {
+  const filters = parseAnggotaDemografiFilter(query);
+  const { scopeWhere, filteredWhere } = await buildScopedDemografiWhere(
+    filters,
+    scope,
+  );
+
+  const hasPendidikanFilter = filters.pendidikanUuid.length > 0;
+  const hasAgeFilter =
+    filters.usiaBelumDiisi ||
+    filters.usiaMin !== undefined ||
+    filters.usiaMax !== undefined;
+  const hasProfesiFilter = filters.bidangProfesiUuid.length > 0;
+  const hasWilayahFilter =
+    filters.kodeProvinsi.length > 0 || filters.kodeKabupaten.length > 0;
+
+  // Bangun disjunctive where (semua filter aktif KECUALI dimensi terkait)
+  // agar kartu tetap menampilkan angka pembanding pada opsi lain (cross-filter dimming)
+  const [
+    pendidikanFacetWhere,
+    ageFacetWhere,
+    profesiFacetWhere,
+    wilayahFacetWhere,
+  ] = await Promise.all([
+    hasPendidikanFilter
+      ? buildScopedDemografiWhere({ ...filters, pendidikanUuid: [] }, scope).then(
+          (r) => r.filteredWhere,
+        )
+      : Promise.resolve(null),
+    hasAgeFilter
+      ? buildScopedDemografiWhere(
+          {
+            ...filters,
+            usiaMin: undefined,
+            usiaMax: undefined,
+            usiaBelumDiisi: false,
+          },
+          scope,
+        ).then((r) => r.filteredWhere)
+      : Promise.resolve(null),
+    hasProfesiFilter
+      ? buildScopedDemografiWhere(
+          { ...filters, bidangProfesiUuid: [] },
+          scope,
+        ).then((r) => r.filteredWhere)
+      : Promise.resolve(null),
+    hasWilayahFilter
+      ? buildScopedDemografiWhere(
+          { ...filters, kodeProvinsi: [], kodeKabupaten: [] },
+          scope,
+        ).then((r) => r.filteredWhere)
+      : Promise.resolve(null),
+  ]);
+
+  const [
+    totalPopulasi,
+    filteredRows,
+    disjunctivePendidikanGroup,
+    disjunctiveAgeRows,
+    disjunctiveProfesiGroup,
+    disjunctiveWilayahRows,
+    scopePendidikanGroup,
+    scopePekerjaanGroup,
+    masterPendidikan,
+    masterPekerjaan,
+    bidangProfesiList,
+    wilayahBundle,
+  ] = await Promise.all([
+    prisma.anggota.count({ where: scopeWhere }),
+    prisma.anggota.findMany({
+      where: filteredWhere,
+      select: {
+        uuid: true,
+        tanggalLahir: true,
+        pendidikanUuid: true,
+        pekerjaanUuid: true,
+        statusKta: true,
+        statusKeanggotaan: true,
+        sumberPendaftaran: true,
+        isApprovedByDPC: true,
+        isApprovedByDPP: true,
+      },
+    }),
+    pendidikanFacetWhere
+      ? prisma.anggota.groupBy({
+          by: ["pendidikanUuid"],
+          where: pendidikanFacetWhere,
+          _count: { _all: true },
+        })
+      : Promise.resolve(null),
+    ageFacetWhere
+      ? prisma.anggota.findMany({
+          where: ageFacetWhere,
+          select: { tanggalLahir: true },
+        })
+      : Promise.resolve(null),
+    profesiFacetWhere
+      ? prisma.anggota.groupBy({
+          by: ["pekerjaanUuid"],
+          where: profesiFacetWhere,
+          _count: { _all: true },
+        })
+      : Promise.resolve(null),
+    wilayahFacetWhere
+      ? prisma.anggota.findMany({
+          where: wilayahFacetWhere,
+          select: { uuid: true },
+        })
+      : Promise.resolve(null),
+    prisma.anggota.groupBy({
+      by: ["pendidikanUuid"],
+      where: scopeWhere,
+      _count: { _all: true },
+    }),
+    prisma.anggota.groupBy({
+      by: ["pekerjaanUuid"],
+      where: scopeWhere,
+      _count: { _all: true },
+    }),
+    prisma.masterPendidikan.findMany({
+      select: { uuid: true, nama: true },
+    }),
+    prisma.masterPekerjaan.findMany({
+      select: { uuid: true, nama: true, bidangProfesiUuid: true },
+      orderBy: { nama: "asc" },
+    }),
+    prisma.bidangProfesi.findMany({
+      where: { deleted_at: null, statusPublikasi: { not: "ARCHIVED" } },
+      select: { uuid: true, nama: true, slug: true, urutan: true },
+      orderBy: [{ urutan: { sort: "asc", nulls: "last" } }, { nama: "asc" }],
+    }),
+    getWilayahStatsWithMaps(),
+  ]);
+
+  const sortedPendidikan = [...masterPendidikan].sort(
+    (a, b) =>
+      getPendidikanRank(a.nama) - getPendidikanRank(b.nama) ||
+      a.nama.localeCompare(b.nama, "id"),
+  );
+
+  const activeBidangSet = new Set(bidangProfesiList.map((b) => b.uuid));
+  const pekerjaanMap = new Map(masterPekerjaan.map((p) => [p.uuid, p]));
+
+  // Hitung agregasi dari baris tersaring dalam satu lintasan
+  const now = new Date();
+  let terverifikasiTersaring = 0;
+  let ktaAktifTersaring = 0;
+
+  const pendidikanCount = new Map<string | null, number>();
+  const profesiCount = new Map<string | null, number>();
+  const pekerjaanCount = new Map<string | null, number>();
+  const statusKtaCount = new Map<string, number>();
+  const statusKeanggotaanCount = new Map<string, number>();
+  const sumberCount = new Map<string, number>();
+  const ageCounts: Record<string, number> = {
+    UNDER_20: 0,
+    "20_25": 0,
+    "26_35": 0,
+    "36_45": 0,
+    "46_55": 0,
+    "56_PLUS": 0,
+    UNMAPPED: 0,
+  };
+
+  const filteredUuidSet = new Set<string>();
+
+  for (const row of filteredRows) {
+    filteredUuidSet.add(row.uuid);
+    if (row.isApprovedByDPC && row.isApprovedByDPP) terverifikasiTersaring += 1;
+    if (row.statusKta === "ACTIVE") ktaAktifTersaring += 1;
+
+    // Pendidikan
+    const pKey = row.pendidikanUuid ?? null;
+    pendidikanCount.set(pKey, (pendidikanCount.get(pKey) ?? 0) + 1);
+
+    // Pekerjaan & Bidang Profesi
+    const job = row.pekerjaanUuid ? pekerjaanMap.get(row.pekerjaanUuid) : undefined;
+    const jobKey = job ? job.uuid : null;
+    pekerjaanCount.set(jobKey, (pekerjaanCount.get(jobKey) ?? 0) + 1);
+
+    const profKey =
+      job?.bidangProfesiUuid && activeBidangSet.has(job.bidangProfesiUuid)
+        ? job.bidangProfesiUuid
+        : null;
+    profesiCount.set(profKey, (profesiCount.get(profKey) ?? 0) + 1);
+
+    // Usia
+    if (!row.tanggalLahir) {
+      ageCounts.UNMAPPED += 1;
+    } else {
+      const age = computeAgeYears(row.tanggalLahir, now);
+      if (age < 20) ageCounts.UNDER_20 += 1;
+      else if (age <= 25) ageCounts["20_25"] += 1;
+      else if (age <= 35) ageCounts["26_35"] += 1;
+      else if (age <= 45) ageCounts["36_45"] += 1;
+      else if (age <= 55) ageCounts["46_55"] += 1;
+      else ageCounts["56_PLUS"] += 1;
+    }
+
+    // Status & Sumber
+    const ktaLabel = row.statusKta?.trim() || "TIDAK_DIISI";
+    statusKtaCount.set(ktaLabel, (statusKtaCount.get(ktaLabel) ?? 0) + 1);
+
+    const memberLabel = row.statusKeanggotaan?.trim() || "TIDAK_DIISI";
+    statusKeanggotaanCount.set(
+      memberLabel,
+      (statusKeanggotaanCount.get(memberLabel) ?? 0) + 1,
+    );
+
+    const srcLabel = row.sumberPendaftaran || "WEB_REGISTRASI";
+    sumberCount.set(srcLabel, (sumberCount.get(srcLabel) ?? 0) + 1);
+  }
+
+  const totalTersaring = filteredRows.length;
+  const persentasePopulasi =
+    totalPopulasi > 0
+      ? Math.round((totalTersaring / totalPopulasi) * 1000) / 10
+      : 0;
+
+  // Disjunctive facet counts agar pilihan lain tetap tampil sebagai konteks pembanding
+  const effectivePendidikanCount = disjunctivePendidikanGroup
+    ? new Map<string | null, number>(
+        disjunctivePendidikanGroup.map((r) => [
+          r.pendidikanUuid ?? null,
+          r._count._all,
+        ]),
+      )
+    : pendidikanCount;
+
+  const effectiveAgeCounts = (() => {
+    if (!disjunctiveAgeRows) return ageCounts;
+    const counts: Record<string, number> = {
+      UNDER_20: 0,
+      "20_25": 0,
+      "26_35": 0,
+      "36_45": 0,
+      "46_55": 0,
+      "56_PLUS": 0,
+      UNMAPPED: 0,
+    };
+    for (const r of disjunctiveAgeRows) {
+      if (!r.tanggalLahir) {
+        counts.UNMAPPED += 1;
+      } else {
+        const age = computeAgeYears(r.tanggalLahir, now);
+        if (age < 20) counts.UNDER_20 += 1;
+        else if (age <= 25) counts["20_25"] += 1;
+        else if (age <= 35) counts["26_35"] += 1;
+        else if (age <= 45) counts["36_45"] += 1;
+        else if (age <= 55) counts["46_55"] += 1;
+        else counts["56_PLUS"] += 1;
+      }
+    }
+    return counts;
+  })();
+
+  const effectiveProfesiCount = (() => {
+    if (!disjunctiveProfesiGroup) return profesiCount;
+    const m = new Map<string | null, number>();
+    for (const r of disjunctiveProfesiGroup) {
+      const job = r.pekerjaanUuid ? pekerjaanMap.get(r.pekerjaanUuid) : undefined;
+      const profKey =
+        job?.bidangProfesiUuid && activeBidangSet.has(job.bidangProfesiUuid)
+          ? job.bidangProfesiUuid
+          : null;
+      m.set(profKey, (m.get(profKey) ?? 0) + r._count._all);
+    }
+    return m;
+  })();
+
+  const wilayahTargetUuidSet = disjunctiveWilayahRows
+    ? new Set(disjunctiveWilayahRows.map((r) => r.uuid))
+    : filteredUuidSet;
+
+  // Format perPendidikan
+  const perPendidikan = [
+    ...sortedPendidikan.map((p) => ({
+      uuid: p.uuid as string | null,
+      nama: p.nama,
+      jumlah: effectivePendidikanCount.get(p.uuid) ?? 0,
+    })),
+    ...(effectivePendidikanCount.get(null)
+      ? [
+          {
+            uuid: null as string | null,
+            nama: "Belum diisi",
+            jumlah: effectivePendidikanCount.get(null) ?? 0,
+          },
+        ]
+      : []),
+  ];
+
+  // Format perKelompokUsia
+  const perKelompokUsia = [
+    ...AGE_BUCKETS.map((b) => ({
+      key: b.key,
+      label: b.label,
+      min: b.min as number | null,
+      max: b.max as number | null,
+      jumlah: effectiveAgeCounts[b.key] ?? 0,
+    })),
+    ...(effectiveAgeCounts.UNMAPPED > 0
+      ? [
+          {
+            key: "UNMAPPED",
+            label: "Belum diisi",
+            min: null as number | null,
+            max: null as number | null,
+            jumlah: effectiveAgeCounts.UNMAPPED,
+          },
+        ]
+      : []),
+  ];
+
+  // Format perBidangProfesi
+  const perBidangProfesi = [
+    ...bidangProfesiList.map((b) => ({
+      uuid: b.uuid as string | null,
+      nama: b.nama,
+      slug: b.slug as string | null,
+      jumlah: effectiveProfesiCount.get(b.uuid) ?? 0,
+    })),
+    ...(effectiveProfesiCount.get(null)
+      ? [{ ...BELUM_DIPETAKAN, jumlah: effectiveProfesiCount.get(null) ?? 0 }]
+      : []),
+  ];
+
+  // Format perPekerjaan (top 12 non-zero)
+  const perPekerjaan = masterPekerjaan
+    .map((p) => ({
+      uuid: p.uuid as string | null,
+      nama: p.nama,
+      bidangProfesiUuid: p.bidangProfesiUuid ?? null,
+      jumlah: pekerjaanCount.get(p.uuid) ?? 0,
+    }))
+    .filter((p) => p.jumlah > 0)
+    .sort((a, b) => b.jumlah - a.jumlah || a.nama.localeCompare(b.nama, "id"))
+    .slice(0, 12);
+
+  // Format perWilayah sesuai cakupan RBAC (DPP -> per DPD, DPD -> per DPC provinsinya)
+  const perWilayah: Array<{
+    kode: string;
+    nama: string;
+    tingkat: "DPD" | "DPC";
+    jumlah: number;
+  }> = [];
+
+  if (scope?.isSuperAdmin) {
+    for (const dpd of wilayahBundle.data.dpdList) {
+      const provUuids = wilayahBundle.anggotaUuidsByProv.get(dpd.kodeProvinsi) ?? [];
+      let count = 0;
+      for (const uid of provUuids) {
+        if (wilayahTargetUuidSet.has(uid)) count += 1;
+      }
+      if (count > 0) {
+        perWilayah.push({
+          kode: dpd.kodeProvinsi,
+          nama: dpd.namaProvinsi,
+          tingkat: "DPD",
+          jumlah: count,
+        });
+      }
+    }
+    perWilayah.sort(
+      (a, b) => b.jumlah - a.jumlah || a.nama.localeCompare(b.nama, "id"),
+    );
+  } else if (scope?.tingkat === "DPD" && scope.kodeProvinsi) {
+    const provCode = scope.kodeProvinsi.replace(/\./g, "").trim();
+    const myDpd = wilayahBundle.data.dpdList.find(
+      (d) => d.kodeProvinsi === provCode,
+    );
+    if (myDpd) {
+      for (const dpc of myDpd.dpcList) {
+        const regUuids = wilayahBundle.anggotaUuidsByReg.get(dpc.kodeKabupaten) ?? [];
+        let count = 0;
+        for (const uid of regUuids) {
+          if (wilayahTargetUuidSet.has(uid)) count += 1;
+        }
+        if (count > 0) {
+          perWilayah.push({
+            kode: dpc.kodeKabupaten,
+            nama: dpc.namaDpc,
+            tingkat: "DPC",
+            jumlah: count,
+          });
+        }
+      }
+      perWilayah.sort(
+        (a, b) => b.jumlah - a.jumlah || a.nama.localeCompare(b.nama, "id"),
+      );
+    }
+  }
+
+  // Opsi filter (berdasarkan populasi cakupan RBAC agar user tahu opsi mana yang berisi)
+  const scopePendidikanMap = new Map<string | null, number>(
+    scopePendidikanGroup.map((r) => [r.pendidikanUuid ?? null, r._count._all]),
+  );
+  const scopePekerjaanMap = new Map<string | null, number>(
+    scopePekerjaanGroup.map((r) => [r.pekerjaanUuid ?? null, r._count._all]),
+  );
+  const scopeProfesiMap = new Map<string | null, number>();
+  for (const r of scopePekerjaanGroup) {
+    const job = r.pekerjaanUuid ? pekerjaanMap.get(r.pekerjaanUuid) : undefined;
+    const profKey =
+      job?.bidangProfesiUuid && activeBidangSet.has(job.bidangProfesiUuid)
+        ? job.bidangProfesiUuid
+        : null;
+    scopeProfesiMap.set(
+      profKey,
+      (scopeProfesiMap.get(profKey) ?? 0) + r._count._all,
+    );
+  }
+
+  const pendidikanOptions = [
+    ...sortedPendidikan.map((p) => ({
+      value: p.uuid,
+      label: p.nama,
+      count: scopePendidikanMap.get(p.uuid) ?? 0,
+    })),
+    ...(scopePendidikanMap.get(null)
+      ? [
+          {
+            value: "unmapped",
+            label: "Belum diisi",
+            count: scopePendidikanMap.get(null) ?? 0,
+          },
+        ]
+      : []),
+  ];
+
+  const bidangProfesiOptions = [
+    ...bidangProfesiList.map((b) => ({
+      value: b.uuid,
+      label: b.nama,
+      count: scopeProfesiMap.get(b.uuid) ?? 0,
+    })),
+    ...(scopeProfesiMap.get(null)
+      ? [
+          {
+            value: "unmapped",
+            label: "Belum dipetakan",
+            count: scopeProfesiMap.get(null) ?? 0,
+          },
+        ]
+      : []),
+  ];
+
+  const pekerjaanOptions = masterPekerjaan
+    .map((p) => ({
+      value: p.uuid,
+      label: p.nama,
+      bidangProfesiUuid: p.bidangProfesiUuid ?? null,
+      count: scopePekerjaanMap.get(p.uuid) ?? 0,
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "id"));
+
+  const dpdOptions = scope?.isSuperAdmin
+    ? wilayahBundle.data.dpdList.map((d) => ({
+        kodeProvinsi: d.kodeProvinsi,
+        nama: d.namaProvinsi,
+        count: d.jumlahAnggota,
+        dpcList: d.dpcList
+          .filter((c) => c.statusAktif || c.jumlahAnggota > 0)
+          .map((c) => ({
+            kodeKabupaten: c.kodeKabupaten,
+            nama: c.namaDpc,
+            count: c.jumlahAnggota,
+          })),
+      }))
+    : [];
+
+  const dpcOptions =
+    !scope?.isSuperAdmin && scope?.tingkat === "DPD" && scope.kodeProvinsi
+      ? (
+          wilayahBundle.data.dpdList.find(
+            (d) => d.kodeProvinsi === scope.kodeProvinsi?.replace(/\./g, "").trim(),
+          )?.dpcList ?? []
+        )
+          .filter((c) => c.statusAktif || c.jumlahAnggota > 0)
+          .map((c) => ({
+            kodeKabupaten: c.kodeKabupaten,
+            nama: c.namaDpc,
+            count: c.jumlahAnggota,
+          }))
+      : [];
+
+  const mapToCountList = (m: Map<string, number>) =>
+    Array.from(m.entries())
+      .map(([label, jumlah]) => ({ label, jumlah }))
+      .sort((a, b) => b.jumlah - a.jumlah);
+
+  return {
+    tingkat: scope?.isSuperAdmin ? "DPP" : scope?.tingkat ?? null,
+    ringkasan: {
+      totalPopulasi,
+      totalTersaring,
+      persentasePopulasi,
+      terverifikasiTersaring,
+      ktaAktifTersaring,
+    },
+    perPendidikan,
+    perKelompokUsia,
+    perBidangProfesi,
+    perPekerjaan,
+    perWilayah: perWilayah.slice(0, 12),
+    perStatusKta: mapToCountList(statusKtaCount),
+    perStatusKeanggotaan: mapToCountList(statusKeanggotaanCount),
+    perSumberPendaftaran: mapToCountList(sumberCount),
+    filterOptions: {
+      pendidikan: pendidikanOptions,
+      bidangProfesi: bidangProfesiOptions,
+      pekerjaan: pekerjaanOptions,
+      dpd: dpdOptions,
+      dpc: dpcOptions,
+    },
   };
 };
 

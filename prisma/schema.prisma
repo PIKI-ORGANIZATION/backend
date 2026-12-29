@@ -135,6 +135,9 @@ model Anggota {
 
   @@index([sumberPendaftaran])
   @@index([importBatchId])
+  @@index([pendidikanUuid])
+  @@index([pekerjaanUuid])
+  @@index([tanggalLahir])
 }
 
 /// ///////////////////////////////////////////////

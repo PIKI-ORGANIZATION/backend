@@ -5,7 +5,11 @@ import {
   buildCabangRelationScopeWhere,
 } from "../middlewares/scope.middleware";
 import { getPublicWilayahStats } from "../services/publicWilayahStats.service";
-import { getSatuDataAdmin, getSatuDataPublik } from "../services/satuData.service";
+import {
+  getSatuDataAdmin,
+  getSatuDataDemografiAdmin,
+  getSatuDataPublik,
+} from "../services/satuData.service";
 
 export const getDashboardStats = async (req: Request, res: Response) => {
   try {
@@ -83,6 +87,29 @@ export const getSatuData = async (req: Request, res: Response) => {
   } catch (error) {
     console.error("Satu Data Error:", error);
     res.status(500).json({ success: false, message: "Gagal mengambil data Satu Data" });
+  }
+};
+
+// Satu Data CMS Demografi: multi-filter dinamis (pendidikan, usia, profesi, pekerjaan, wilayah, status, sumber)
+export const getSatuDataDemografi = async (req: Request, res: Response) => {
+  try {
+    if (!req.scope?.isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: "Analitik demografi Satu Data hanya untuk admin DPP / DPD / DPC",
+      });
+    }
+    const data = await getSatuDataDemografiAdmin(
+      req.scope,
+      req.query as Record<string, any>,
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Satu Data Demografi Error:", error);
+    res.status(500).json({
+      success: false,
+      message: "Gagal mengambil analitik demografi Satu Data",
+    });
   }
 };
 

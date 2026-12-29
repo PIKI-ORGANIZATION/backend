@@ -4,6 +4,10 @@ import { prisma } from "../config/prisma";
 import { ApiResponse } from "../utils/apiResponse";
 import { buildAnggotaScopeWhere } from "../middlewares/scope.middleware";
 import {
+  buildDemografiFilterConditions,
+  parseAnggotaDemografiFilter,
+} from "../services/anggotaFilter.service";
+import {
   getAnggotaUuidsByWilayah,
   invalidateWilayahStatsCache,
   normalizeProvinceName,
@@ -147,11 +151,22 @@ export const getAnggotas = async (req: Request, res: Response) => {
       return null;
     };
 
-    const pekerjaanCond = buildUuidCondition('pekerjaanUuid', req.query);
-    if (pekerjaanCond) andConditions.push(pekerjaanCond);
-
-    const pendidikanCond = buildUuidCondition('pendidikanUuid', req.query);
-    if (pendidikanCond) andConditions.push(pendidikanCond);
+    const demografiFilters = parseAnggotaDemografiFilter(
+      req.query as Record<string, any>,
+    );
+    const hasTextWilayahFallback = Boolean(
+      (dpc && String(dpc).trim()) || (provinsi && String(provinsi).trim()),
+    );
+    const demografiConds = await buildDemografiFilterConditions(
+      demografiFilters,
+      {
+        // Gunakan multi-wilayah dari shared builder bila tidak memakai fallback teks dpc/provinsi
+        includeWilayah: !hasTextWilayahFallback,
+      },
+    );
+    if (demografiConds.length > 0) {
+      andConditions.push(...demografiConds);
+    }
 
     const bidangStudiCond = buildUuidCondition('bidangStudiUuid', req.query);
     if (bidangStudiCond) andConditions.push(bidangStudiCond);
@@ -242,46 +257,23 @@ export const getAnggotas = async (req: Request, res: Response) => {
       andConditions.push({ isApprovedByDPP: isApprovedByDPP === "true" });
     }
 
-    if (statusKta) {
-      if (statusKta === "TIDAK_DIISI") {
-        andConditions.push({
-          OR: [{ statusKta: null }, { statusKta: "" }],
-        });
-      } else {
-        andConditions.push({ statusKta });
-      }
-    }
-
-    if (statusKeanggotaan) {
-      if (statusKeanggotaan === "TIDAK_DIISI") {
-        andConditions.push({ statusKeanggotaan: "" });
-      } else {
-        andConditions.push({ statusKeanggotaan });
-      }
-    }
-
-    if (
-      sumberPendaftaran &&
-      ["WEB_REGISTRASI", "CMS_MANUAL", "CMS_BULK_IMPORT"].includes(
-        sumberPendaftaran,
-      )
-    ) {
-      andConditions.push({ sumberPendaftaran });
-    }
-
     if (importBatchId && uuidRegex.test(importBatchId)) {
       andConditions.push({ importBatchId });
     }
 
-    // Filter wilayah (DPD / DPC): gunakan resolver 4-lapis + fallback nama DPC/DPD
-    // agar wilayah yang kode_kabupaten/kode_provinsi-nya masih null (mis. Kota Jakarta Selatan)
-    // maupun anggota baru langsung akurat 100%.
+    // Filter wilayah fallback berbasis teks (dpc / provinsi) bila diberikan secara eksplisit
     const trimmedDpc = dpc ? String(dpc).trim() : "";
     const trimmedProv = provinsi ? String(provinsi).trim() : "";
-    const trimmedKodeKab = kodeKabupaten ? String(kodeKabupaten).trim() : "";
-    const trimmedKodeProv = kodeProvinsi ? String(kodeProvinsi).trim() : "";
+    const trimmedKodeKab =
+      !Array.isArray(kodeKabupaten) && kodeKabupaten
+        ? String(kodeKabupaten).trim()
+        : "";
+    const trimmedKodeProv =
+      !Array.isArray(kodeProvinsi) && kodeProvinsi
+        ? String(kodeProvinsi).trim()
+        : "";
 
-    if (trimmedKodeKab || trimmedDpc) {
+    if (hasTextWilayahFallback && (trimmedKodeKab || trimmedDpc)) {
       const orConditions: any[] = [];
       let effectiveKodeKab = trimmedKodeKab;
 
@@ -347,7 +339,7 @@ export const getAnggotas = async (req: Request, res: Response) => {
       } else {
         andConditions.push({ uuid: { in: [] } });
       }
-    } else if (trimmedKodeProv || trimmedProv) {
+    } else if (hasTextWilayahFallback && (trimmedKodeProv || trimmedProv)) {
       const orConditions: any[] = [];
       let effectiveKodeProv = trimmedKodeProv;
 
@@ -405,32 +397,6 @@ export const getAnggotas = async (req: Request, res: Response) => {
         const start = new Date(year, month - 1, 1, 0, 0, 0, 0);
         const end = new Date(year, month, 1, 0, 0, 0, 0);
         andConditions.push({ insert_at: { gte: start, lt: end } });
-      }
-    }
-
-    // Drill-down: filter berdasarkan Bidang Profesi (UUID atau "unmapped")
-    if (bidangProfesiUuid) {
-      if (bidangProfesiUuid === "unmapped") {
-        andConditions.push({
-          OR: [
-            { pekerjaanUuid: null },
-            { pekerjaanRef: { bidangProfesiUuid: null } },
-            {
-              pekerjaanRef: {
-                bidangProfesi: {
-                  OR: [
-                    { deleted_at: { not: null } },
-                    { statusPublikasi: "ARCHIVED" },
-                  ],
-                },
-              },
-            },
-          ],
-        });
-      } else if (uuidRegex.test(bidangProfesiUuid)) {
-        andConditions.push({
-          pekerjaanRef: { bidangProfesiUuid },
-        });
       }
     }
 

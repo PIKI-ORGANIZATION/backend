@@ -492,6 +492,19 @@ export async function getPublicWilayahStats(
   return computed.data;
 }
 
+export async function getWilayahStatsWithMaps(forceRefresh = false): Promise<{
+  data: PublicWilayahStatsResult;
+  anggotaUuidsByProv: Map<string, string[]>;
+  anggotaUuidsByReg: Map<string, string[]>;
+}> {
+  const computed = await computeWilayahStats(forceRefresh);
+  return {
+    data: computed.data,
+    anggotaUuidsByProv: computed.anggotaUuidsByProv,
+    anggotaUuidsByReg: computed.anggotaUuidsByReg,
+  };
+}
+
 /**
  * Mengembalikan daftar UUID anggota yang terpetakan ke kodeProvinsi dan/atau kodeKabupaten
  * menggunakan logika resolusi wilayah 4-lapis yang sama persis dengan statistik DPD/DPC.
