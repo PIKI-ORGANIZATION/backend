@@ -13,7 +13,7 @@ VALUES
   (gen_random_uuid(), 'S3', NOW(), NOW())
 ON CONFLICT ("nama") DO NOTHING;
 
-UPDATE "Registrasi" AS r
+UPDATE "registrasi" AS r
 SET "pendidikanUuid" = mp."uuid"
 FROM "MasterPendidikan" AS mp
 WHERE r."pendidikanUuid" IS NULL
@@ -37,7 +37,7 @@ WHERE r."pendidikanUuid" IS NULL
 
 UPDATE "Anggota" AS a
 SET "pendidikanUuid" = r."pendidikanUuid"
-FROM "Registrasi" AS r
+FROM "registrasi" AS r
 WHERE a."pendidikanUuid" IS NULL
   AND r."anggotaUuid" = a."uuid"
   AND r."pendidikanUuid" IS NOT NULL;
