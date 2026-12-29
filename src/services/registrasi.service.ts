@@ -7,6 +7,7 @@ import { RequestScope } from "../middlewares/scope.middleware";
 import {
   generateSafeNoKta,
   generateUniqueUsername,
+  resolveOrCreatePendidikanUuid,
 } from "./memberOnboarding.service";
 import {
   invalidateWilayahStatsCache,
@@ -159,6 +160,12 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
       initialStatus = "PENDING_VERIFIKASI_DPD";
     }
 
+    const resolvedPendidikan = await resolveOrCreatePendidikanUuid(
+      tx,
+      data.tingkatPendidikan,
+      data.pendidikanUuid,
+    );
+
     // 2. Buat Pendaftaran Registrasi
     const newReg = await tx.registrasi.create({
       data: {
@@ -176,8 +183,9 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
         kode_provinsi: kodeWilayah.kode_provinsi,
         kode_kabupaten: kodeWilayah.kode_kabupaten,
         kotaDomisili: data.kotaDomisili || data.dpc || null,
-        tingkatPendidikan: data.tingkatPendidikan || null,
-        pendidikanUuid: data.pendidikanUuid || null,
+        tingkatPendidikan:
+          resolvedPendidikan.tingkatPendidikan || data.tingkatPendidikan || null,
+        pendidikanUuid: resolvedPendidikan.pendidikanUuid,
         pekerjaan: data.pekerjaan || null,
         pekerjaanUuid: data.pekerjaanUuid || null,
         minatBidang: data.minatBidang || null,
@@ -971,6 +979,12 @@ export const aktivasiKta = async (params: {
       resolvedCabangUuid = dpdCabang?.uuid ?? null;
     }
 
+    const resolvedPendidikan = await resolveOrCreatePendidikanUuid(
+      tx,
+      reg.tingkatPendidikan,
+      reg.pendidikanUuid,
+    );
+
     let anggotaUuid = reg.anggotaUuid;
     if (!anggotaUuid) {
       const newAnggota = await tx.anggota.create({
@@ -983,7 +997,7 @@ export const aktivasiKta = async (params: {
           provinsi: reg.dpd || null,
           kotaDomisili: reg.kotaDomisili || reg.dpc || null,
           cabangUuid: resolvedCabangUuid,
-          pendidikanUuid: reg.pendidikanUuid || null,
+          pendidikanUuid: resolvedPendidikan.pendidikanUuid,
           pekerjaanUuid: reg.pekerjaanUuid || null,
           bidangMinatUuid: reg.bidangMinatUuid || null,
           pesanKesan: reg.motivasiBergabung || null,
@@ -1001,6 +1015,10 @@ export const aktivasiKta = async (params: {
       });
       anggotaUuid = newAnggota.uuid;
     } else {
+      const existingAnggota = await tx.anggota.findUnique({
+        where: { uuid: anggotaUuid },
+        select: { pendidikanUuid: true },
+      });
       await tx.anggota.update({
         where: { uuid: anggotaUuid },
         data: {
@@ -1012,7 +1030,11 @@ export const aktivasiKta = async (params: {
           fileKtpUrl: reg.fileKtpUrl,
           ...(resolvedCabangUuid ? { cabangUuid: resolvedCabangUuid } : {}),
           ...(reg.dpd ? { provinsi: reg.dpd } : {}),
-        }
+          ...(!existingAnggota?.pendidikanUuid &&
+          resolvedPendidikan.pendidikanUuid
+            ? { pendidikanUuid: resolvedPendidikan.pendidikanUuid }
+            : {}),
+        },
       });
     }
 
@@ -1028,6 +1050,9 @@ export const aktivasiKta = async (params: {
       data: {
         akunUuid: newAkun.uuid,
         anggotaUuid,
+        ...(!reg.pendidikanUuid && resolvedPendidikan.pendidikanUuid
+          ? { pendidikanUuid: resolvedPendidikan.pendidikanUuid }
+          : {}),
         langkahSekarang: 5,
         updated_by: params.actorUuid || null,
       },

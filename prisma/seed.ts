@@ -46,7 +46,8 @@ async function main() {
   // 8. Kritik & Saran (FAQ + Form Pengaduan)
   // await seedKritikSaran();
 
-  // 11. Master Wilayah & DPP DPC PIKI
+  // 11. Master Pendidikan, Wilayah & DPP DPC PIKI
+  await seedMasterPendidikan();
   await seedDataMasterWilayah();
   await seedDpdDpc();
   await seedDpd();
@@ -2853,4 +2854,13 @@ async function seedDpd() {
     }
   }
   console.log(`✅ ${dpdCount} DPD records seeded from DataMasterWilayah.`);
+}
+
+async function seedMasterPendidikan() {
+  const jenjangBaku = ["SMA/SMK", "D1/D2/D3", "S1/D4", "S2", "S3"];
+  await prisma.masterPendidikan.createMany({
+    data: jenjangBaku.map((nama) => ({ nama })),
+    skipDuplicates: true,
+  });
+  console.log("✅ MasterPendidikan standar (5 jenjang) dipastikan tersedia.");
 }

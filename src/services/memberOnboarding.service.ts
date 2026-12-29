@@ -380,6 +380,48 @@ export async function resolveWilayahForMember(
   return { dpc, dpd, kode_provinsi, kode_kabupaten, cabangUuid };
 }
 
+export async function resolveOrCreatePendidikanUuid(
+  tx: Prisma.TransactionClient,
+  tingkatPendidikan?: string | null,
+  existingUuid?: string | null,
+): Promise<{ tingkatPendidikan: string | null; pendidikanUuid: string | null }> {
+  const normalizedPendidikan = normalizePendidikan(tingkatPendidikan);
+
+  if (existingUuid) {
+    return {
+      tingkatPendidikan: normalizedPendidikan,
+      pendidikanUuid: existingUuid,
+    };
+  }
+
+  if (!normalizedPendidikan) {
+    return { tingkatPendidikan: null, pendidikanUuid: null };
+  }
+
+  const existing = await tx.masterPendidikan.findFirst({
+    where: { nama: { equals: normalizedPendidikan, mode: "insensitive" } },
+    select: { uuid: true },
+  });
+  if (existing) {
+    return {
+      tingkatPendidikan: normalizedPendidikan,
+      pendidikanUuid: existing.uuid,
+    };
+  }
+
+  const created = await tx.masterPendidikan.upsert({
+    where: { nama: normalizedPendidikan },
+    update: {},
+    create: { nama: normalizedPendidikan },
+    select: { uuid: true },
+  });
+
+  return {
+    tingkatPendidikan: normalizedPendidikan,
+    pendidikanUuid: created.uuid,
+  };
+}
+
 async function resolveMasterReferences(
   tx: Prisma.TransactionClient,
   input: {
@@ -388,23 +430,10 @@ async function resolveMasterReferences(
     pekerjaan?: string | null;
   },
 ) {
-  const normalizedPendidikan = normalizePendidikan(input.tingkatPendidikan);
-  let pendidikanUuid: string | null = null;
-  if (normalizedPendidikan) {
-    const existing = await tx.masterPendidikan.findFirst({
-      where: { nama: { equals: normalizedPendidikan, mode: "insensitive" } },
-      select: { uuid: true },
-    });
-    if (existing) {
-      pendidikanUuid = existing.uuid;
-    } else {
-      const created = await tx.masterPendidikan.create({
-        data: { nama: normalizedPendidikan },
-        select: { uuid: true },
-      });
-      pendidikanUuid = created.uuid;
-    }
-  }
+  const {
+    tingkatPendidikan: normalizedPendidikan,
+    pendidikanUuid,
+  } = await resolveOrCreatePendidikanUuid(tx, input.tingkatPendidikan);
 
   const trimmedBidang = input.bidangProfesi?.trim() || null;
   let bidangMinatUuid: string | null = null;
