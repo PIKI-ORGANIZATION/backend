@@ -13,6 +13,15 @@ import {
   normalizeProvinceName,
   normalizeRegencyName,
 } from "../services/publicWilayahStats.service";
+import {
+  extractWilayahFromAlamatKtp,
+  normalizeJenisPengajuan,
+  normalizeTingkatKeanggotaan,
+  parseJenisPengajuanStrict,
+  parseTingkatKeanggotaanStrict,
+  resolveWilayahKtpData,
+  validateKeanggotaanHierarchy,
+} from "../utils/keanggotaan.util";
 
 /** Resolve Anggota UUID from Akun UUID (for audit FK fields) */
 async function getAnggotaUuid(akunUuid: string): Promise<string | null> {
@@ -35,6 +44,8 @@ export const getAnggotas = async (req: Request, res: Response) => {
       approvalStatus,
       statusKta,
       statusKeanggotaan,
+      jenisPengajuan,
+      tingkatKeanggotaan,
       sumberPendaftaran,
       importBatchId,
       kodeProvinsi,
@@ -59,6 +70,8 @@ export const getAnggotas = async (req: Request, res: Response) => {
       approvalStatus?: string;
       statusKta?: string;
       statusKeanggotaan?: string;
+      jenisPengajuan?: string;
+      tingkatKeanggotaan?: string;
       sumberPendaftaran?: string;
       importBatchId?: string;
       kodeProvinsi?: string;
@@ -102,6 +115,8 @@ export const getAnggotas = async (req: Request, res: Response) => {
           { angkatan: { contains: search, mode: "insensitive" } },
           { provinsi: { contains: search, mode: "insensitive" } },
           { kotaDomisili: { contains: search, mode: "insensitive" } },
+          { provinsiKtp: { contains: search, mode: "insensitive" } },
+          { kabupatenKotaKtp: { contains: search, mode: "insensitive" } },
           { noWa: { contains: search, mode: "insensitive" } },
           { instagram: { contains: search, mode: "insensitive" } },
           { facebook: { contains: search, mode: "insensitive" } },
@@ -166,6 +181,15 @@ export const getAnggotas = async (req: Request, res: Response) => {
     );
     if (demografiConds.length > 0) {
       andConditions.push(...demografiConds);
+    }
+
+    const parsedJenisFilter = parseJenisPengajuanStrict(jenisPengajuan);
+    if (parsedJenisFilter) {
+      andConditions.push({ jenisPengajuan: parsedJenisFilter });
+    }
+    const parsedTingkatFilter = parseTingkatKeanggotaanStrict(tingkatKeanggotaan);
+    if (parsedTingkatFilter) {
+      andConditions.push({ tingkatKeanggotaan: parsedTingkatFilter });
     }
 
     const bidangStudiCond = buildUuidCondition('bidangStudiUuid', req.query);
@@ -589,7 +613,13 @@ export const getAnggotaSearch = async (req: Request, res: Response) => {
           },
         },
         pendidikanRef: true,
-        pekerjaanRef: true,
+        pekerjaanRef: {
+          include: {
+            bidangProfesi: {
+              select: { uuid: true, nama: true },
+            },
+          },
+        },
         bidangStudiRef: true,
         bidangMinatRef: true,
     },
@@ -624,6 +654,12 @@ const ALLOWED_ANGGOTA_WRITE_FIELDS = [
   "provinsi",
   "kotaDomisili",
   "cabangUuid",
+  "jenisPengajuan",
+  "tingkatKeanggotaan",
+  "kodeProvinsiKtp",
+  "provinsiKtp",
+  "kodeKabupatenKtp",
+  "kabupatenKotaKtp",
 ] as const;
 
 export const createAnggota = async (req: Request, res: Response) => {
@@ -756,7 +792,13 @@ export const getAnggotaById = async (req: Request, res: Response) => {
           },
         },
         pendidikanRef: true,
-        pekerjaanRef: true,
+        pekerjaanRef: {
+          include: {
+            bidangProfesi: {
+              select: { uuid: true, nama: true },
+            },
+          },
+        },
         bidangStudiRef: true,
         bidangMinatRef: true,
       },
@@ -811,7 +853,17 @@ export const updateAnggota = async (req: Request, res: Response) => {
     const scopeWhere = await buildAnggotaScopeWhere(scope);
     const existing = await prisma.anggota.findFirst({
       where: scopeWhere ? { AND: [{ uuid }, scopeWhere] } : { uuid },
-      select: { uuid: true, cabangUuid: true },
+      select: {
+        uuid: true,
+        cabangUuid: true,
+        jenisPengajuan: true,
+        tingkatKeanggotaan: true,
+        alamatKtp: true,
+        kodeProvinsiKtp: true,
+        provinsiKtp: true,
+        kodeKabupatenKtp: true,
+        kabupatenKotaKtp: true,
+      },
     });
 
     if (!existing) {
@@ -826,13 +878,75 @@ export const updateAnggota = async (req: Request, res: Response) => {
         if (field === "cabangUuid" && !scope?.isSuperAdmin) {
           continue;
         }
+        if (field === "jenisPengajuan") {
+          data[field] = normalizeJenisPengajuan(req.body[field], existing.jenisPengajuan);
+          continue;
+        }
+        if (field === "tingkatKeanggotaan") {
+          const nextTingkat = normalizeTingkatKeanggotaan(
+            req.body[field],
+            existing.tingkatKeanggotaan,
+          );
+          if (!scope?.isSuperAdmin && nextTingkat === "DPP") {
+            return res.status(403).json({
+              message: "Hanya SuperAdmin DPP yang dapat menetapkan tingkat keanggotaan DPP.",
+            });
+          }
+          data[field] = nextTingkat;
+          continue;
+        }
         data[field] =
           field === "tanggalLahir"
             ? req.body[field]
               ? new Date(req.body[field])
               : null
-            : req.body[field];
+            : field === "pendidikanUuid" ||
+                field === "pekerjaanUuid" ||
+                field === "bidangStudiUuid" ||
+                field === "bidangMinatUuid" ||
+                field === "kodeProvinsiKtp" ||
+                field === "provinsiKtp" ||
+                field === "kodeKabupatenKtp" ||
+                field === "kabupatenKotaKtp"
+              ? req.body[field] || null
+              : req.body[field];
       }
+    }
+
+    const finalJenis = data.jenisPengajuan ?? existing.jenisPengajuan;
+    const finalTingkat = data.tingkatKeanggotaan ?? existing.tingkatKeanggotaan;
+    validateKeanggotaanHierarchy({
+      jenisPengajuan: finalJenis,
+      tingkatKeanggotaan: finalTingkat,
+      requireWilayah: false,
+    });
+
+    if (
+      data.kodeProvinsiKtp !== undefined ||
+      data.provinsiKtp !== undefined ||
+      data.kodeKabupatenKtp !== undefined ||
+      data.kabupatenKotaKtp !== undefined
+    ) {
+      const resolvedKtp = await resolveWilayahKtpData(prisma, {
+        kodeProvinsiKtp:
+          data.kodeProvinsiKtp !== undefined
+            ? data.kodeProvinsiKtp
+            : existing.kodeProvinsiKtp,
+        provinsiKtp:
+          data.provinsiKtp !== undefined ? data.provinsiKtp : existing.provinsiKtp,
+        kodeKabupatenKtp:
+          data.kodeKabupatenKtp !== undefined
+            ? data.kodeKabupatenKtp
+            : existing.kodeKabupatenKtp,
+        kabupatenKotaKtp:
+          data.kabupatenKotaKtp !== undefined
+            ? data.kabupatenKotaKtp
+            : existing.kabupatenKotaKtp,
+      });
+      data.kodeProvinsiKtp = resolvedKtp.kodeProvinsiKtp;
+      data.provinsiKtp = resolvedKtp.provinsiKtp;
+      data.kodeKabupatenKtp = resolvedKtp.kodeKabupatenKtp;
+      data.kabupatenKotaKtp = resolvedKtp.kabupatenKotaKtp;
     }
 
     const updated = await prisma.anggota.update({
@@ -849,7 +963,8 @@ export const updateAnggota = async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
-    res.status(500).json({
+    const status = error?.status || error?.statusCode || 500;
+    res.status(status).json({
       message: error.message || "Failed to update anggota",
     });
   }
@@ -1134,6 +1249,11 @@ export const getPublicProfileDetail = async (req: Request, res: Response) => {
         noKta: true,
         statusKta: true,
         statusKeanggotaan: true,
+        jenisPengajuan: true,
+        tingkatKeanggotaan: true,
+        provinsiKtp: true,
+        kabupatenKotaKtp: true,
+        alamatKtp: true,
         tglAktivasiKta: true,
         approvedAtDPC: true,
         approvedAtDPP: true,
@@ -1149,7 +1269,13 @@ export const getPublicProfileDetail = async (req: Request, res: Response) => {
           },
         },
         pendidikanRef: { select: { uuid: true, nama: true } },
-        pekerjaanRef: { select: { uuid: true, nama: true } },
+        pekerjaanRef: {
+          select: {
+            uuid: true,
+            nama: true,
+            bidangProfesi: { select: { uuid: true, nama: true } },
+          },
+        },
         bidangStudiRef: { select: { uuid: true, nama: true } },
         bidangMinatRef: { select: { uuid: true, nama: true } },
       },
@@ -1168,6 +1294,11 @@ export const getPublicProfileDetail = async (req: Request, res: Response) => {
       select: {
         id: true,
         statusVerifikasi: true,
+        jenisPengajuan: true,
+        tingkatKeanggotaan: true,
+        provinsiKtp: true,
+        kabupatenKotaKtp: true,
+        alamatKtp: true,
         dpd: true,
         dpc: true,
         tglPersetujuanPdp: true,
@@ -1175,12 +1306,40 @@ export const getPublicProfileDetail = async (req: Request, res: Response) => {
       },
     });
 
+    // Jangan ekspos string alamatKtp lengkap (PII) ke publik: hanya kirim nama provinsi/kabupaten KTP
+    const parsedKtp = extractWilayahFromAlamatKtp(
+      anggota.alamatKtp || registrasi?.alamatKtp,
+    );
+    const { alamatKtp: _omitAnggotaAlamatKtp, ...safeAnggota } = anggota;
+    const safeRegistrasi = registrasi
+      ? {
+          id: registrasi.id,
+          statusVerifikasi: registrasi.statusVerifikasi,
+          jenisPengajuan: registrasi.jenisPengajuan,
+          tingkatKeanggotaan: registrasi.tingkatKeanggotaan,
+          dpd: registrasi.dpd,
+          dpc: registrasi.dpc,
+          tglPersetujuanPdp: registrasi.tglPersetujuanPdp,
+          tglVerifikasi: registrasi.tglVerifikasi,
+        }
+      : null;
+
     return res.status(200).json({
       success: true,
       message: "Berhasil mendapatkan detail profil publik",
       data: {
-        ...anggota,
-        registrasi: registrasi || null,
+        ...safeAnggota,
+        provinsiKtp:
+          safeAnggota.provinsiKtp ||
+          registrasi?.provinsiKtp ||
+          parsedKtp.provinsiKtp ||
+          null,
+        kabupatenKotaKtp:
+          safeAnggota.kabupatenKotaKtp ||
+          registrasi?.kabupatenKotaKtp ||
+          parsedKtp.kabupatenKotaKtp ||
+          null,
+        registrasi: safeRegistrasi,
       },
     });
   } catch (error: any) {

@@ -99,8 +99,14 @@ model Anggota {
   noWa              String?
   instagram         String?
   facebook          String?
-  statusKeanggotaan String               @default("NON_MEMBER")
-  sumberPendaftaran SumberPendaftaran    @default(WEB_REGISTRASI)
+  statusKeanggotaan  String               @default("NON_MEMBER")
+  jenisPengajuan     JenisPengajuan       @default(ANGGOTA)
+  tingkatKeanggotaan TingkatKeanggotaan   @default(DPC)
+  kodeProvinsiKtp    String?              @db.VarChar(20)
+  provinsiKtp        String?              @db.VarChar(255)
+  kodeKabupatenKtp   String?              @db.VarChar(20)
+  kabupatenKotaKtp   String?              @db.VarChar(255)
+  sumberPendaftaran  SumberPendaftaran    @default(WEB_REGISTRASI)
   importBatchId     String?              @db.Uuid
   noKta             String?              @unique
   statusKta         String?              @default("INACTIVE")
@@ -138,6 +144,8 @@ model Anggota {
   @@index([pendidikanUuid])
   @@index([pekerjaanUuid])
   @@index([tanggalLahir])
+  @@index([jenisPengajuan])
+  @@index([tingkatKeanggotaan])
 }
 
 /// ///////////////////////////////////////////////
@@ -724,8 +732,14 @@ model Registrasi {
   alamatKtp             String?
   alamatDomisili        String
   fileKtpUrl            String?
-  sumberPendaftaran     SumberPendaftaran @default(WEB_REGISTRASI)
-  importBatchId         String?           @db.Uuid
+  sumberPendaftaran     SumberPendaftaran  @default(WEB_REGISTRASI)
+  importBatchId         String?            @db.Uuid
+  jenisPengajuan        JenisPengajuan     @default(ANGGOTA)
+  tingkatKeanggotaan    TingkatKeanggotaan @default(DPC)
+  kodeProvinsiKtp       String?            @db.VarChar(20)
+  provinsiKtp           String?            @db.VarChar(255)
+  kodeKabupatenKtp      String?            @db.VarChar(20)
+  kabupatenKotaKtp      String?            @db.VarChar(255)
   dpd                   String?
   dpc                   String?
   kode_provinsi         String?
@@ -765,6 +779,8 @@ model Registrasi {
 
   @@index([sumberPendaftaran])
   @@index([importBatchId])
+  @@index([jenisPengajuan])
+  @@index([tingkatKeanggotaan])
   @@map("registrasi")
 }
 
@@ -890,4 +906,15 @@ enum SumberPendaftaran {
   WEB_REGISTRASI
   CMS_MANUAL
   CMS_BULK_IMPORT
+}
+
+enum JenisPengajuan {
+  ANGGOTA
+  PENGURUS
+}
+
+enum TingkatKeanggotaan {
+  DPP
+  DPD
+  DPC
 }

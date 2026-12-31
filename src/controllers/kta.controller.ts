@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { KtaService } from '../services/kta.service';
 import prisma from '../config/prisma';
+import { resolveKtaWilayahFromRecord } from '../utils/keanggotaan.util';
 
 export class KtaController {
   public static async downloadKta(req: Request, res: Response): Promise<void> {
@@ -30,15 +31,34 @@ export class KtaController {
           ? user.cabang
           : user.cabang?.namaCabang || null;
 
+      let regFallback: {
+        kabupatenKotaKtp: string | null;
+        alamatKtp: string | null;
+        dpc: string | null;
+      } | null = null;
+      if (akun?.anggota?.uuid) {
+        regFallback = await prisma.registrasi.findFirst({
+          where: { anggotaUuid: akun.anggota.uuid },
+          orderBy: { created_at: "desc" },
+          select: { kabupatenKotaKtp: true, alamatKtp: true, dpc: true },
+        });
+      }
+
+      const wilayahKtpLabel = resolveKtaWilayahFromRecord({
+        kabupatenKotaKtp:
+          akun?.anggota?.kabupatenKotaKtp || regFallback?.kabupatenKotaKtp,
+        alamatKtp: akun?.anggota?.alamatKtp || regFallback?.alamatKtp,
+        kotaDomisili: akun?.anggota?.kotaDomisili,
+        dpc: regFallback?.dpc,
+        cabangNama: akun?.anggota?.cabang?.namaCabang || jwtCabangName,
+        fallback: "DPP PIKI",
+      });
+
       const userData = {
         uuid: akun?.anggota?.uuid || user.sub || "preview-uuid",
         namaLengkap: akun?.anggota?.namaLengkap || user.username || "ANGGOTA PIKI",
         nomorAnggota: noKta,
-        cabang:
-          akun?.anggota?.cabang?.namaCabang ||
-          akun?.anggota?.kotaDomisili ||
-          jwtCabangName ||
-          "DPD PIKI",
+        cabang: wilayahKtpLabel,
         profileImg: akun?.anggota?.profileImg || undefined,
         tglAktivasiKta: akun?.anggota?.tglAktivasiKta ?? null,
       };

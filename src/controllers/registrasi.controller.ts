@@ -10,10 +10,15 @@ export const createRegistrasiHandler = async (
   try {
     const data = req.body;
     const registrasi = await registrasiService.createRegistrasi(data);
+    const tingkatLabel =
+      registrasi.tingkatKeanggotaan === "DPC"
+        ? `DPC${registrasi.dpc ? ` ${registrasi.dpc}` : ""}`
+        : registrasi.tingkatKeanggotaan === "DPD"
+          ? `DPD${registrasi.dpd ? ` ${registrasi.dpd}` : ""}`
+          : "DPP (Pusat)";
     res.status(201).json({
       success: true,
-      message:
-        "Pendaftaran Tahap 1 berhasil di-submit. Berkas masuk antrean verifikasi DPP.",
+      message: `Pendaftaran berhasil dikirim. Berkas masuk antrean verifikasi ${tingkatLabel}.`,
       data: registrasi,
     });
   } catch (error) {
@@ -52,9 +57,12 @@ export const getRegistrasiListHandler = async (
       statusVerifikasi,
       statusPembayaran,
       sumberPendaftaran,
+      jenisPengajuan,
+      tingkatKeanggotaan,
       importBatchId,
       langkahSekarang,
       cabangUuid,
+      wilayahProvinsi,
       kodeProvinsi,
       provinsi,
       kodeKabupaten,
@@ -64,17 +72,26 @@ export const getRegistrasiListHandler = async (
     } = req.query;
     const scope = req.scope;
 
+    const toStringOrArray = (val: unknown): string | string[] | undefined => {
+      if (typeof val === "string") return val;
+      if (Array.isArray(val)) return val.map((v) => String(v));
+      return undefined;
+    };
+
     const result = await registrasiService.getRegistrasiList({
       search: search as string,
       statusVerifikasi: statusVerifikasi as string,
       statusPembayaran: statusPembayaran as string,
       sumberPendaftaran: typeof sumberPendaftaran === "string" ? sumberPendaftaran : undefined,
+      jenisPengajuan: typeof jenisPengajuan === "string" ? jenisPengajuan : undefined,
+      tingkatKeanggotaan: typeof tingkatKeanggotaan === "string" ? tingkatKeanggotaan : undefined,
       importBatchId: typeof importBatchId === "string" ? importBatchId : undefined,
       langkahSekarang: langkahSekarang ? Number(langkahSekarang) : undefined,
       cabangUuid: typeof cabangUuid === "string" ? cabangUuid : undefined,
-      kodeProvinsi: typeof kodeProvinsi === "string" ? kodeProvinsi : undefined,
+      wilayahProvinsi: toStringOrArray(wilayahProvinsi),
+      kodeProvinsi: toStringOrArray(kodeProvinsi),
       provinsi: typeof provinsi === "string" ? provinsi : undefined,
-      kodeKabupaten: typeof kodeKabupaten === "string" ? kodeKabupaten : undefined,
+      kodeKabupaten: toStringOrArray(kodeKabupaten),
       dpc: typeof dpc === "string" ? dpc : undefined,
       skip: skip ? Number(skip) : undefined,
       take: take ? Number(take) : undefined,

@@ -1,9 +1,17 @@
 import crypto from "crypto";
 import { prisma } from "../config/prisma";
 import bcrypt from "bcrypt";
-import { SumberPendaftaran } from "@prisma/client";
+import { JenisPengajuan, SumberPendaftaran, TingkatKeanggotaan } from "@prisma/client";
 import { env } from "../config/env";
 import { RequestScope } from "../middlewares/scope.middleware";
+import {
+  normalizeJenisPengajuan,
+  normalizeTingkatKeanggotaan,
+  parseJenisPengajuanStrict,
+  parseTingkatKeanggotaanStrict,
+  resolveWilayahKtpData,
+  validateKeanggotaanHierarchy,
+} from "../utils/keanggotaan.util";
 import {
   generateSafeNoKta,
   generateUniqueUsername,
@@ -14,6 +22,7 @@ import {
   normalizeProvinceName,
   normalizeRegencyName,
 } from "./publicWilayahStats.service";
+import { buildWilayahProvinsiRegistrasiCondition } from "./anggotaFilter.service";
 import {
   sendRegistrasiSubmitEmail,
   sendRegistrasiVerifikasiEmail,
@@ -39,6 +48,12 @@ export interface CreateRegistrasiDTO {
   dpc?: string;
   kode_provinsi?: string;
   kode_kabupaten?: string;
+  jenisPengajuan?: JenisPengajuan | string;
+  tingkatKeanggotaan?: TingkatKeanggotaan | string;
+  kodeProvinsiKtp?: string;
+  provinsiKtp?: string;
+  kodeKabupatenKtp?: string;
+  kabupatenKotaKtp?: string;
   kotaDomisili?: string;
   tingkatPendidikan?: string;
   pendidikanUuid?: string;
@@ -135,7 +150,50 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
 
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
 
-  const kodeWilayah = await lengkapiKodeWilayah(data);
+  // Normalisasi & validasi aturan hierarki Keanggotaan (DPP/DPD/DPC + Anggota/Pengurus)
+  const inferredTingkat: TingkatKeanggotaan = data.dpc || data.kode_kabupaten
+    ? "DPC"
+    : data.dpd || data.kode_provinsi
+      ? "DPD"
+      : "DPP";
+  const jenisPengajuan = normalizeJenisPengajuan(data.jenisPengajuan, "ANGGOTA");
+  const tingkatKeanggotaan = normalizeTingkatKeanggotaan(
+    data.tingkatKeanggotaan,
+    inferredTingkat,
+  );
+
+  // Bersihkan field cabang sesuai tingkat terpilih agar tidak ada data silang
+  const effectiveDpd = tingkatKeanggotaan === "DPP" ? undefined : data.dpd;
+  const effectiveDpc = tingkatKeanggotaan === "DPC" ? data.dpc : undefined;
+  const effectiveKodeProv =
+    tingkatKeanggotaan === "DPP" ? undefined : data.kode_provinsi;
+  const effectiveKodeKab =
+    tingkatKeanggotaan === "DPC" ? data.kode_kabupaten : undefined;
+
+  validateKeanggotaanHierarchy({
+    jenisPengajuan,
+    tingkatKeanggotaan,
+    dpc: effectiveDpc,
+    dpd: effectiveDpd,
+    kode_kabupaten: effectiveKodeKab,
+    kode_provinsi: effectiveKodeProv,
+    requireWilayah: true,
+  });
+
+  const kodeWilayah =
+    tingkatKeanggotaan === "DPP"
+      ? { kode_provinsi: null, kode_kabupaten: null }
+      : await lengkapiKodeWilayah({
+          ...data,
+          dpd: effectiveDpd,
+          dpc: effectiveDpc,
+          kode_provinsi: effectiveKodeProv,
+          kode_kabupaten: effectiveKodeKab,
+        });
+
+  if (tingkatKeanggotaan === "DPD") {
+    kodeWilayah.kode_kabupaten = null;
+  }
 
   const registrasi = await prisma.$transaction(async (tx) => {
     // 0. Cek apakah email sudah pernah mendaftar
@@ -149,22 +207,29 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
       );
     }
 
-    // 1. Pembuatan Akun dipindahkan ke Tahap 5 (Aktivasi KTA)
-    // agar password yang di-generate bisa dikirim di email ke-3 tanpa kolom sementara.
-
-    // Tentukan status verifikasi awal berdasarkan hierarki wilayah pendaftaran
-    let initialStatus = "PENDING_VERIFIKASI_DPP";
-    if (data.dpc || kodeWilayah.kode_kabupaten) {
-      initialStatus = "PENDING_VERIFIKASI_DPC";
-    } else if (data.dpd || kodeWilayah.kode_provinsi) {
-      initialStatus = "PENDING_VERIFIKASI_DPD";
-    }
+    // 1. Tentukan status verifikasi awal berdasarkan tingkatKeanggotaan
+    const initialStatus =
+      tingkatKeanggotaan === "DPC"
+        ? "PENDING_VERIFIKASI_DPC"
+        : tingkatKeanggotaan === "DPD"
+          ? "PENDING_VERIFIKASI_DPD"
+          : "PENDING_VERIFIKASI_DPP";
 
     const resolvedPendidikan = await resolveOrCreatePendidikanUuid(
       tx,
       data.tingkatPendidikan,
       data.pendidikanUuid,
     );
+
+    const ktpWilayah = await resolveWilayahKtpData(tx, {
+      kodeProvinsiKtp: data.kodeProvinsiKtp,
+      provinsiKtp: data.provinsiKtp,
+      kodeKabupatenKtp: data.kodeKabupatenKtp,
+      kabupatenKotaKtp: data.kabupatenKotaKtp,
+      alamatKtp: data.alamatKtp || data.alamatDomisili,
+      fallbackKota: data.kotaDomisili || effectiveDpc || null,
+      fallbackProvinsi: effectiveDpd || null,
+    });
 
     // 2. Buat Pendaftaran Registrasi
     const newReg = await tx.registrasi.create({
@@ -177,12 +242,17 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
         alamatDomisili: data.alamatDomisili,
         fileKtpUrl: data.fileKtpUrl || null,
         sumberPendaftaran: "WEB_REGISTRASI",
-        // akunUuid dihapus karena belum dibuat
-        dpd: data.dpd || null,
-        dpc: data.dpc || null,
+        jenisPengajuan,
+        tingkatKeanggotaan,
+        kodeProvinsiKtp: ktpWilayah.kodeProvinsiKtp,
+        provinsiKtp: ktpWilayah.provinsiKtp,
+        kodeKabupatenKtp: ktpWilayah.kodeKabupatenKtp,
+        kabupatenKotaKtp: ktpWilayah.kabupatenKotaKtp,
+        dpd: effectiveDpd || null,
+        dpc: effectiveDpc || null,
         kode_provinsi: kodeWilayah.kode_provinsi,
         kode_kabupaten: kodeWilayah.kode_kabupaten,
-        kotaDomisili: data.kotaDomisili || data.dpc || null,
+        kotaDomisili: data.kotaDomisili || ktpWilayah.kabupatenKotaKtp || effectiveDpc || null,
         tingkatPendidikan:
           resolvedPendidikan.tingkatPendidikan || data.tingkatPendidikan || null,
         pendidikanUuid: resolvedPendidikan.pendidikanUuid,
@@ -216,19 +286,20 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
       },
     });
 
+    const jenisLabel = jenisPengajuan === "PENGURUS" ? "Pengurus" : "Anggota";
     const targetTingkat =
-      initialStatus === "PENDING_VERIFIKASI_DPC"
-        ? `DPC ${data.dpc || "Kabupaten/Kota"}`
-        : initialStatus === "PENDING_VERIFIKASI_DPD"
-        ? `DPD ${data.dpd || "Provinsi"}`
-        : "DPP (Pusat)";
+      tingkatKeanggotaan === "DPC"
+        ? `DPC ${effectiveDpc || "Kabupaten/Kota"}`
+        : tingkatKeanggotaan === "DPD"
+          ? `DPD ${effectiveDpd || "Provinsi"}`
+          : "DPP (Pusat)";
 
     // 3. Catat Log Audit Trail
     await tx.registrasiLog.create({
       data: {
         registrasiId: newReg.id,
         aksi: "SUBMIT_REGISTRASI",
-        keterangan: `Pendaftaran Tahap 1 berhasil di-submit. Berkas masuk antrean verifikasi ${targetTingkat}.`,
+        keterangan: `Pendaftaran ${jenisLabel} berhasil dikirim. Berkas masuk antrean verifikasi ${targetTingkat}.`,
         actorNama: data.namaLengkap,
       },
     });
@@ -238,7 +309,7 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
       data: {
         registrasiId: newReg.id,
         aksi: AKSI_NOTIF_BARU,
-        keterangan: "Notifikasi pendaftar baru dikirim ke DPP dan DPC.",
+        keterangan: `Notifikasi pendaftar baru dikirim ke DPP${tingkatKeanggotaan === "DPC" ? " dan DPC" : tingkatKeanggotaan === "DPD" ? " dan DPD" : ""}.`,
         actorNama: "System",
       },
     });
@@ -288,18 +359,32 @@ export const createRegistrasi = async (data: CreateRegistrasiDTO) => {
     })
     .catch((err) => console.error(err));
 
-  // Kirim ke admin DPC sesuai pilihan pendaftar
-  cariAkunDpc(registrasi.kode_kabupaten).then(akunList => {
-    for (const akun of akunList) {
-      sendNotifikasiPendaftarBaru(
-        akun.email,
-        akun.username || "Pengurus DPC",
-        data.namaLengkap,
-        `${frontendBase}/dashboard/verifikasi`,
-        namaWilayah(registrasi),
-      ).catch(err => console.error(err));
-    }
-  }).catch(err => console.error(err));
+  // Kirim ke admin DPC atau DPD sesuai tingkat pengajuan pendaftar
+  if (registrasi.tingkatKeanggotaan === "DPC") {
+    cariAkunDpc(registrasi.kode_kabupaten).then(akunList => {
+      for (const akun of akunList) {
+        sendNotifikasiPendaftarBaru(
+          akun.email,
+          akun.username || "Pengurus DPC",
+          data.namaLengkap,
+          `${frontendBase}/dashboard/verifikasi`,
+          namaWilayah(registrasi),
+        ).catch(err => console.error(err));
+      }
+    }).catch(err => console.error(err));
+  } else if (registrasi.tingkatKeanggotaan === "DPD") {
+    cariAkunDpd(registrasi.kode_provinsi).then(akunList => {
+      for (const akun of akunList) {
+        sendNotifikasiPendaftarBaru(
+          akun.email,
+          akun.username || "Pengurus DPD",
+          data.namaLengkap,
+          `${frontendBase}/dashboard/verifikasi`,
+          registrasi.dpd ? `DPD ${registrasi.dpd}` : undefined,
+        ).catch(err => console.error(err));
+      }
+    }).catch(err => console.error(err));
+  }
 
   return registrasi;
 };
@@ -389,12 +474,15 @@ export const getRegistrasiList = async (params: {
   statusVerifikasi?: string;
   statusPembayaran?: string;
   sumberPendaftaran?: string;
+  jenisPengajuan?: string;
+  tingkatKeanggotaan?: string;
   importBatchId?: string;
   langkahSekarang?: number;
   cabangUuid?: string;
-  kodeProvinsi?: string;
+  wilayahProvinsi?: string | string[];
+  kodeProvinsi?: string | string[];
   provinsi?: string;
-  kodeKabupaten?: string;
+  kodeKabupaten?: string | string[];
   dpc?: string;
   skip?: number;
   take?: number;
@@ -432,6 +520,14 @@ export const getRegistrasiList = async (params: {
     )
   ) {
     where.sumberPendaftaran = params.sumberPendaftaran as SumberPendaftaran;
+  }
+  const parsedJenis = parseJenisPengajuanStrict(params.jenisPengajuan);
+  if (parsedJenis) {
+    where.jenisPengajuan = parsedJenis;
+  }
+  const parsedTingkat = parseTingkatKeanggotaanStrict(params.tingkatKeanggotaan);
+  if (parsedTingkat) {
+    where.tingkatKeanggotaan = parsedTingkat;
   }
   if (params.importBatchId) {
     where.importBatchId = params.importBatchId;
@@ -521,39 +617,83 @@ export const getRegistrasiList = async (params: {
     where.cabangUuid = params.cabangId;
   }
 
-  // Filter tambahan berdasarkan DPD / DPC (dari dropdown Master Wilayah)
+  // Helper normalisasi array/CSV query param untuk multi-select Wilayah & Cabang
+  const parseCodeList = (raw?: string | string[]): string[] => {
+    if (!raw) return [];
+    const list = Array.isArray(raw) ? raw : [raw];
+    return Array.from(
+      new Set(
+        list
+          .flatMap((item) => item.split(","))
+          .map((s) => s.replace(/\./g, "").trim())
+          .filter(Boolean),
+      ),
+    );
+  };
+
+  // 1. Filter Wilayah (Provinsi) - independen dari filter Cabang (DPD/DPC)
+  const wilayahProvinsiCodes = parseCodeList(params.wilayahProvinsi);
+  if (wilayahProvinsiCodes.length > 0) {
+    const wilayahCond =
+      await buildWilayahProvinsiRegistrasiCondition(wilayahProvinsiCodes);
+    if (wilayahCond) {
+      where.AND = [...(where.AND || []), wilayahCond];
+    }
+  }
+
+  // 2. Filter Cabang (DPD = kodeProvinsi, DPC = kodeKabupaten) + fallback teks dpc/provinsi
   const trimmedDpc = params.dpc?.trim() || "";
   const trimmedProv = params.provinsi?.trim() || "";
-  const trimmedKodeKab = params.kodeKabupaten?.trim() || "";
-  const trimmedKodeProv = params.kodeProvinsi?.trim() || "";
+  const kodeKabList = parseCodeList(params.kodeKabupaten);
+  const kodeProvList = parseCodeList(params.kodeProvinsi);
 
-  if (trimmedKodeKab || trimmedDpc) {
-    const dpcOr: any[] = [];
-    if (trimmedKodeKab) dpcOr.push({ kode_kabupaten: trimmedKodeKab });
+  if (
+    kodeKabList.length > 0 ||
+    kodeProvList.length > 0 ||
+    trimmedDpc ||
+    trimmedProv
+  ) {
+    const cabangOr: any[] = [];
+    const dpcProvPrefixes = new Set(
+      kodeKabList.filter((k) => k.length >= 2).map((k) => k.slice(0, 2)),
+    );
+    const standaloneDpdCodes = kodeProvList.filter(
+      (kode) => !dpcProvPrefixes.has(kode),
+    );
+
+    if (kodeKabList.length > 0) {
+      cabangOr.push(
+        { kode_kabupaten: { in: kodeKabList } },
+        { cabang: { is: { dpcRef: { is: { kode_kabupaten: { in: kodeKabList } } } } } },
+      );
+    }
     if (trimmedDpc) {
-      dpcOr.push(
+      cabangOr.push(
         { dpc: { equals: trimmedDpc, mode: "insensitive" } },
         { kotaDomisili: { equals: trimmedDpc, mode: "insensitive" } },
       );
       const coreReg = normalizeRegencyName(trimmedDpc);
       if (coreReg && coreReg.length >= 3) {
-        dpcOr.push(
+        cabangOr.push(
           { dpc: { contains: coreReg, mode: "insensitive" } },
           { kotaDomisili: { contains: coreReg, mode: "insensitive" } },
         );
       }
     }
-    if (dpcOr.length > 0) {
-      where.AND = [...(where.AND || []), { OR: dpcOr }];
+
+    if (standaloneDpdCodes.length > 0) {
+      cabangOr.push(
+        { kode_provinsi: { in: standaloneDpdCodes } },
+        { cabang: { is: { dpdRef: { is: { kodeProvinsi: { in: standaloneDpdCodes } } } } } },
+        { cabang: { is: { dpcRef: { is: { kode_provinsi: { in: standaloneDpdCodes } } } } } },
+      );
     }
-  } else if (trimmedKodeProv || trimmedProv) {
-    const provOr: any[] = [];
-    if (trimmedKodeProv) provOr.push({ kode_provinsi: trimmedKodeProv });
-    if (trimmedProv) {
-      provOr.push({ dpd: { contains: trimmedProv, mode: "insensitive" } });
+    if (trimmedProv && !trimmedDpc && kodeKabList.length === 0) {
+      cabangOr.push({ dpd: { contains: trimmedProv, mode: "insensitive" } });
     }
-    if (provOr.length > 0) {
-      where.AND = [...(where.AND || []), { OR: provOr }];
+
+    if (cabangOr.length > 0) {
+      where.AND = [...(where.AND || []), { OR: cabangOr }];
     }
   }
 
@@ -662,8 +802,20 @@ export const verifikasiRegistrasi = async (params: {
 
   // Enforce territorial boundaries
   if (scope && !scope.isSuperAdmin) {
+    if (reg.tingkatKeanggotaan === "DPP") {
+      const error: any = new Error(
+        "Pendaftaran tingkat DPP (Pusat) hanya dapat diverifikasi oleh Admin DPP.",
+      );
+      error.status = 403;
+      error.statusCode = 403;
+      throw error;
+    }
     if (scope.tingkat === "DPC") {
-      if (!scope.kodeKabupaten || reg.kode_kabupaten !== scope.kodeKabupaten) {
+      if (
+        reg.tingkatKeanggotaan !== "DPC" ||
+        !scope.kodeKabupaten ||
+        reg.kode_kabupaten !== scope.kodeKabupaten
+      ) {
         const error: any = new Error(
           "Anda tidak memiliki wewenang memverifikasi pendaftar di luar wilayah DPC Anda",
         );
@@ -928,9 +1080,20 @@ export const aktivasiKta = async (params: {
   let noKta = "";
 
   const updated = await prisma.$transaction(async (tx) => {
+    // Kode wilayah NIA (PP.KK) diprioritaskan dari Wilayah KTP agar pendaftar DPP/DPD tetap valid
+    const ktpWilayah = await resolveWilayahKtpData(tx, {
+      kodeProvinsiKtp: reg.kodeProvinsiKtp,
+      provinsiKtp: reg.provinsiKtp,
+      kodeKabupatenKtp: reg.kodeKabupatenKtp,
+      kabupatenKotaKtp: reg.kabupatenKotaKtp,
+      alamatKtp: reg.alamatKtp || reg.alamatDomisili,
+      fallbackKota: reg.kotaDomisili || reg.dpc || null,
+      fallbackProvinsi: reg.dpd || null,
+    });
+
     noKta = await generateSafeNoKta(tx, {
-      kodeProvinsi: reg.kode_provinsi,
-      kodeKabupaten: reg.kode_kabupaten,
+      kodeProvinsi: ktpWilayah.kodeProvinsiKtp || reg.kode_provinsi,
+      kodeKabupaten: ktpWilayah.kodeKabupatenKtp || reg.kode_kabupaten,
       tanggalLahir: new Date(reg.tanggalLahir),
       customNoKta: params.customNoKta,
     });
@@ -962,16 +1125,23 @@ export const aktivasiKta = async (params: {
       });
     }
 
-    // 4. Buat record Anggota baru jika belum ada
+    // 4. Resolusi Cabang sesuai tingkatKeanggotaan (DPP -> cabang pusat/null, DPD -> cabang DPD, DPC -> cabang DPC)
     let resolvedCabangUuid: string | null = reg.cabangUuid || null;
-    if (!resolvedCabangUuid && reg.kode_kabupaten) {
+    if (!resolvedCabangUuid && reg.tingkatKeanggotaan === "DPP") {
+      const pusatCabang = await tx.cabang.findFirst({
+        where: { isCabang: false },
+        select: { uuid: true },
+      });
+      resolvedCabangUuid = pusatCabang?.uuid ?? null;
+    }
+    if (!resolvedCabangUuid && reg.tingkatKeanggotaan === "DPC" && reg.kode_kabupaten) {
       const dpcCabang = await tx.cabang.findFirst({
         where: { dpcRef: { is: { kode_kabupaten: reg.kode_kabupaten } } },
         select: { uuid: true },
       });
       resolvedCabangUuid = dpcCabang?.uuid ?? null;
     }
-    if (!resolvedCabangUuid && reg.kode_provinsi) {
+    if (!resolvedCabangUuid && reg.tingkatKeanggotaan !== "DPP" && reg.kode_provinsi) {
       const dpdCabang = await tx.cabang.findFirst({
         where: { dpdRef: { is: { kodeProvinsi: reg.kode_provinsi } } },
         select: { uuid: true },
@@ -994,8 +1164,14 @@ export const aktivasiKta = async (params: {
           alamat: reg.alamatDomisili,
           alamatKtp: reg.alamatKtp || reg.alamatDomisili,
           noWa: reg.noWa,
-          provinsi: reg.dpd || null,
-          kotaDomisili: reg.kotaDomisili || reg.dpc || null,
+          provinsi: reg.dpd || ktpWilayah.provinsiKtp || null,
+          kotaDomisili: reg.kotaDomisili || ktpWilayah.kabupatenKotaKtp || reg.dpc || null,
+          jenisPengajuan: reg.jenisPengajuan,
+          tingkatKeanggotaan: reg.tingkatKeanggotaan,
+          kodeProvinsiKtp: ktpWilayah.kodeProvinsiKtp,
+          provinsiKtp: ktpWilayah.provinsiKtp,
+          kodeKabupatenKtp: ktpWilayah.kodeKabupatenKtp,
+          kabupatenKotaKtp: ktpWilayah.kabupatenKotaKtp,
           cabangUuid: resolvedCabangUuid,
           pendidikanUuid: resolvedPendidikan.pendidikanUuid,
           pekerjaanUuid: reg.pekerjaanUuid || null,
@@ -1023,6 +1199,12 @@ export const aktivasiKta = async (params: {
         where: { uuid: anggotaUuid },
         data: {
           statusKeanggotaan: "MEMBER",
+          jenisPengajuan: reg.jenisPengajuan,
+          tingkatKeanggotaan: reg.tingkatKeanggotaan,
+          kodeProvinsiKtp: ktpWilayah.kodeProvinsiKtp,
+          provinsiKtp: ktpWilayah.provinsiKtp,
+          kodeKabupatenKtp: ktpWilayah.kodeKabupatenKtp,
+          kabupatenKotaKtp: ktpWilayah.kabupatenKotaKtp,
           noKta,
           statusKta: "ACTIVE",
           fileKtaUrl,

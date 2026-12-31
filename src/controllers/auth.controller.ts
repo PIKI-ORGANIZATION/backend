@@ -556,6 +556,14 @@ export const getMe = async (req: Request, res: Response) => {
         anggota: {
           include: {
             cabang: true,
+            pendidikanRef: { select: { uuid: true, nama: true } },
+            pekerjaanRef: {
+              select: {
+                uuid: true,
+                nama: true,
+                bidangProfesi: { select: { uuid: true, nama: true } },
+              },
+            },
           },
         },
         roles: {
@@ -568,17 +576,38 @@ export const getMe = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Akun tidak ditemukan" });
     }
 
-    // Ambil data registrasi untuk mendapatkan wilayah DPD dan DPC pendaftaran
+    // Ambil data registrasi untuk mendapatkan wilayah DPD, DPC, serta fallback KTP & keanggotaan
     let dpd = null;
     let dpc = null;
+    let regFallback: {
+      dpd: string | null;
+      dpc: string | null;
+      jenisPengajuan: string;
+      tingkatKeanggotaan: string;
+      kodeProvinsiKtp: string | null;
+      provinsiKtp: string | null;
+      kodeKabupatenKtp: string | null;
+      kabupatenKotaKtp: string | null;
+      alamatKtp: string | null;
+    } | null = null;
     if (akun.email) {
-      const registrasi = await prisma.registrasi.findFirst({
+      regFallback = await prisma.registrasi.findFirst({
         where: { email: akun.email },
-        select: { dpd: true, dpc: true },
-        orderBy: { created_at: "desc" }
+        select: {
+          dpd: true,
+          dpc: true,
+          jenisPengajuan: true,
+          tingkatKeanggotaan: true,
+          kodeProvinsiKtp: true,
+          provinsiKtp: true,
+          kodeKabupatenKtp: true,
+          kabupatenKotaKtp: true,
+          alamatKtp: true,
+        },
+        orderBy: { created_at: "desc" },
       });
-      dpd = registrasi?.dpd || null;
-      dpc = registrasi?.dpc || null;
+      dpd = regFallback?.dpd || null;
+      dpc = regFallback?.dpc || null;
     }
 
     // Format response to include user data AND anggota profile mapped
@@ -593,8 +622,27 @@ export const getMe = async (req: Request, res: Response) => {
       tempatLahir: akun.anggota?.tempatLahir,
       tanggalLahir: akun.anggota?.tanggalLahir,
       alamat: akun.anggota?.alamat,
+      alamatKtp: akun.anggota?.alamatKtp || regFallback?.alamatKtp || null,
+      jenisPengajuan:
+        akun.anggota?.jenisPengajuan || regFallback?.jenisPengajuan || "ANGGOTA",
+      tingkatKeanggotaan:
+        akun.anggota?.tingkatKeanggotaan ||
+        regFallback?.tingkatKeanggotaan ||
+        "DPC",
+      kodeProvinsiKtp:
+        akun.anggota?.kodeProvinsiKtp || regFallback?.kodeProvinsiKtp || null,
+      provinsiKtp:
+        akun.anggota?.provinsiKtp || regFallback?.provinsiKtp || null,
+      kodeKabupatenKtp:
+        akun.anggota?.kodeKabupatenKtp || regFallback?.kodeKabupatenKtp || null,
+      kabupatenKotaKtp:
+        akun.anggota?.kabupatenKotaKtp || regFallback?.kabupatenKotaKtp || null,
       pendidikanUuid: akun.anggota?.pendidikanUuid,
+      pendidikanNama: akun.anggota?.pendidikanRef?.nama || null,
       pekerjaanUuid: akun.anggota?.pekerjaanUuid,
+      pekerjaanNama: akun.anggota?.pekerjaanRef?.nama || null,
+      bidangProfesiNama:
+        akun.anggota?.pekerjaanRef?.bidangProfesi?.nama || null,
       noWa: akun.anggota?.noWa,
       bidangStudiUuid: akun.anggota?.bidangStudiUuid,
       bidangMinatUuid: akun.anggota?.bidangMinatUuid,
@@ -667,11 +715,11 @@ export const updateProfile = async (req: Request, res: Response) => {
     if (tempatLahir !== undefined) updateData.tempatLahir = tempatLahir;
     if (tanggalLahir !== undefined) updateData.tanggalLahir = tanggalLahir ? new Date(tanggalLahir) : null;
     if (alamat !== undefined) updateData.alamat = alamat;
-    if (pendidikanUuid !== undefined) updateData.pendidikanUuid = pendidikanUuid;
-    if (pekerjaanUuid !== undefined) updateData.pekerjaanUuid = pekerjaanUuid;
+    if (pendidikanUuid !== undefined) updateData.pendidikanUuid = pendidikanUuid || null;
+    if (pekerjaanUuid !== undefined) updateData.pekerjaanUuid = pekerjaanUuid || null;
     if (noWa !== undefined) updateData.noWa = noWa;
-    if (bidangStudiUuid !== undefined) updateData.bidangStudiUuid = bidangStudiUuid;
-    if (bidangMinatUuid !== undefined) updateData.bidangMinatUuid = bidangMinatUuid;
+    if (bidangStudiUuid !== undefined) updateData.bidangStudiUuid = bidangStudiUuid || null;
+    if (bidangMinatUuid !== undefined) updateData.bidangMinatUuid = bidangMinatUuid || null;
     if (provinsi !== undefined) updateData.provinsi = provinsi;
     if (kotaDomisili !== undefined) updateData.kotaDomisili = kotaDomisili;
     if (bio !== undefined) updateData.bio = bio;

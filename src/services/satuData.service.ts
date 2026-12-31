@@ -12,6 +12,7 @@ import {
 import {
   getPublicWilayahStats,
   getWilayahStatsWithMaps,
+  normalizeProvinceName,
 } from "./publicWilayahStats.service";
 
 const ANGGOTA_TERVERIFIKASI = { isApprovedByDPC: true, isApprovedByDPP: true };
@@ -290,6 +291,7 @@ export const getSatuDataDemografiAdmin = async (
     disjunctiveWilayahRows,
     scopePendidikanGroup,
     scopePekerjaanGroup,
+    scopeProvinceRows,
     masterPendidikan,
     masterPekerjaan,
     bidangProfesiList,
@@ -345,6 +347,32 @@ export const getSatuDataDemografiAdmin = async (
       by: ["pekerjaanUuid"],
       where: scopeWhere,
       _count: { _all: true },
+    }),
+    prisma.anggota.findMany({
+      where: scopeWhere,
+      select: {
+        kodeProvinsiKtp: true,
+        provinsiKtp: true,
+        provinsi: true,
+        cabang: {
+          select: {
+            provinsi: true,
+            dpdRef: { select: { kodeProvinsi: true } },
+            dpcRef: { select: { kode_provinsi: true } },
+          },
+        },
+        akun: {
+          select: {
+            registrasiList: {
+              select: {
+                kodeProvinsiKtp: true,
+                kode_provinsi: true,
+                dpd: true,
+              },
+            },
+          },
+        },
+      },
     }),
     prisma.masterPendidikan.findMany({
       select: { uuid: true, nama: true },
@@ -713,6 +741,51 @@ export const getSatuDataDemografiAdmin = async (
           }))
       : [];
 
+  // Opsi Wilayah (Provinsi) dihitung dari populasi dalam cakupan RBAC (KTP / domisili / registrasi / cabang)
+  const provNameByCode = new Map<string, string>();
+  const provCodeByNormName = new Map<string, string>();
+  for (const d of wilayahBundle.data.dpdList) {
+    provNameByCode.set(d.kodeProvinsi, d.namaProvinsi);
+    const norm = normalizeProvinceName(d.namaProvinsi);
+    if (norm) provCodeByNormName.set(norm, d.kodeProvinsi);
+  }
+
+  const scopeWilayahCount = new Map<string, number>();
+  for (const row of scopeProvinceRows) {
+    let code: string | null = null;
+    const tryCode = (raw?: string | null) => {
+      const cleaned = raw?.replace(/\./g, "").trim() ?? "";
+      return cleaned && provNameByCode.has(cleaned) ? cleaned : null;
+    };
+    const tryName = (raw?: string | null) => {
+      const norm = normalizeProvinceName(raw);
+      return norm ? provCodeByNormName.get(norm) ?? null : null;
+    };
+
+    code =
+      tryCode(row.kodeProvinsiKtp) ??
+      tryName(row.provinsiKtp) ??
+      tryCode(row.akun?.registrasiList?.kodeProvinsiKtp) ??
+      tryName(row.provinsi) ??
+      tryCode(row.akun?.registrasiList?.kode_provinsi) ??
+      tryName(row.akun?.registrasiList?.dpd) ??
+      tryCode(row.cabang?.dpdRef?.kodeProvinsi) ??
+      tryCode(row.cabang?.dpcRef?.kode_provinsi) ??
+      tryName(row.cabang?.provinsi);
+
+    if (code) {
+      scopeWilayahCount.set(code, (scopeWilayahCount.get(code) ?? 0) + 1);
+    }
+  }
+
+  const wilayahOptions = wilayahBundle.data.dpdList
+    .map((d) => ({
+      kodeProvinsi: d.kodeProvinsi,
+      nama: d.namaProvinsi,
+      count: scopeWilayahCount.get(d.kodeProvinsi) ?? 0,
+    }))
+    .sort((a, b) => b.count - a.count || a.nama.localeCompare(b.nama, "id"));
+
   const mapToCountList = (m: Map<string, number>) =>
     Array.from(m.entries())
       .map(([label, jumlah]) => ({ label, jumlah }))
@@ -739,6 +812,7 @@ export const getSatuDataDemografiAdmin = async (
       pendidikan: pendidikanOptions,
       bidangProfesi: bidangProfesiOptions,
       pekerjaan: pekerjaanOptions,
+      wilayah: wilayahOptions,
       dpd: dpdOptions,
       dpc: dpcOptions,
     },

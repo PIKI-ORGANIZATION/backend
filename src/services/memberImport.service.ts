@@ -11,6 +11,10 @@ import {
   normalizePhoneNumber,
   normalizeWilayahKey,
 } from "./memberOnboarding.service";
+import {
+  normalizeJenisPengajuan,
+  normalizeTingkatKeanggotaan,
+} from "../utils/keanggotaan.util";
 
 export const IMPORTS_DIR = path.resolve(
   process.cwd(),
@@ -48,6 +52,10 @@ export interface RawImportRow {
   motivasiBergabung: string;
   dpc: string;
   customNoKta: string;
+  jenisPengajuan?: string;
+  tingkatKeanggotaan?: string;
+  provinsiKtp?: string;
+  kabupatenKotaKtp?: string;
 }
 
 export interface ValidatedImportRow extends RawImportRow {
@@ -59,6 +67,8 @@ export interface ValidatedImportRow extends RawImportRow {
   resolvedKodeProvinsi: string | null;
   resolvedKodeKabupaten: string | null;
   resolvedCabangUuid: string | null;
+  normalizedJenisPengajuan: "ANGGOTA" | "PENGURUS";
+  normalizedTingkatKeanggotaan: "DPP" | "DPD" | "DPC";
   normalizedPendidikan: string | null;
   normalizedTanggalLahir: string | null;
   normalizedNoWa: string;
@@ -183,6 +193,34 @@ export const IMPORT_TEMPLATE_COLUMNS: ImportTemplateColumn[] = [
     width: 26,
     required: false,
     aliases: ["no. kta eksisting", "no kta eksisting", "no kta", "no. kta", "nia"],
+  },
+  {
+    key: "jenisPengajuan",
+    header: "Jenis Pengajuan (Opsional: ANGGOTA / PENGURUS)",
+    width: 30,
+    required: false,
+    aliases: ["jenis pengajuan", "pengajuan", "status pengajuan", "jenis_pengajuan"],
+  },
+  {
+    key: "tingkatKeanggotaan",
+    header: "Tingkat Keanggotaan (Opsional: DPP / DPD / DPC)",
+    width: 30,
+    required: false,
+    aliases: ["tingkat keanggotaan", "tingkat", "lingkup", "tingkat_keanggotaan"],
+  },
+  {
+    key: "provinsiKtp",
+    header: "Provinsi KTP (Opsional)",
+    width: 24,
+    required: false,
+    aliases: ["provinsi ktp", "provinsi_ktp"],
+  },
+  {
+    key: "kabupatenKotaKtp",
+    header: "Kabupaten/Kota KTP (Opsional)",
+    width: 26,
+    required: false,
+    aliases: ["kabupaten/kota ktp", "kabupaten kota ktp", "kota ktp", "wilayah ktp", "kabupaten_kota_ktp"],
   },
 ];
 
@@ -474,6 +512,10 @@ export async function buildTemplateCsv(): Promise<string> {
     motivasiBergabung: "Berkontribusi melayani melalui jejaring intelektual PIKI.",
     dpc: sampleDpc,
     customNoKta: "",
+    jenisPengajuan: "ANGGOTA",
+    tingkatKeanggotaan: "DPC",
+    provinsiKtp: "",
+    kabupatenKotaKtp: sampleDpc,
   };
 
   const sampleLine = IMPORT_TEMPLATE_COLUMNS.map((c) =>
@@ -932,14 +974,42 @@ export async function validateImportFile(params: {
         errors.push("Tingkat Pendidikan wajib diisi");
       }
 
-      // 7. Wilayah DPC / Cabang
+      // 7. Keanggotaan (Jenis Pengajuan + Tingkat + Wilayah DPC/DPD/DPP)
+      const normalizedJenisPengajuan = normalizeJenisPengajuan(
+        data.jenisPengajuan,
+        "ANGGOTA",
+      );
+      const normalizedTingkatKeanggotaan = normalizeTingkatKeanggotaan(
+        data.tingkatKeanggotaan,
+        "DPC",
+      );
+
+      if (
+        normalizedTingkatKeanggotaan === "DPD" &&
+        normalizedJenisPengajuan === "ANGGOTA"
+      ) {
+        errors.push(
+          "Tingkat DPD hanya untuk Pengurus (Anggota hanya di DPP atau DPC)",
+        );
+      }
+
+      if (
+        normalizedTingkatKeanggotaan === "DPP" &&
+        params.scope &&
+        !params.scope.isSuperAdmin
+      ) {
+        errors.push("Hanya SuperAdmin DPP yang dapat mengimpor tingkat DPP");
+      }
+
       let resolvedDpc: string | null = null;
       let resolvedDpd: string | null = null;
       let resolvedKodeProvinsi: string | null = null;
       let resolvedKodeKabupaten: string | null = null;
       let resolvedCabangUuid: string | null = null;
 
-      if (!data.dpc.trim()) {
+      if (normalizedTingkatKeanggotaan === "DPP") {
+        // DPP Pusat tidak membutuhkan DPC/DPD
+      } else if (!data.dpc.trim()) {
         errors.push("Wilayah DPC / Cabang wajib diisi");
       } else {
         const matchedDpc =
@@ -951,10 +1021,14 @@ export async function validateImportFile(params: {
             `Wilayah DPC "${data.dpc}" tidak ditemukan di Master Wilayah`,
           );
         } else {
-          resolvedDpc = matchedDpc.dpc;
+          resolvedDpc =
+            normalizedTingkatKeanggotaan === "DPC" ? matchedDpc.dpc : null;
           resolvedDpd = matchedDpc.dpd;
           resolvedKodeProvinsi = matchedDpc.kode_provinsi;
-          resolvedKodeKabupaten = matchedDpc.kode_kabupaten;
+          resolvedKodeKabupaten =
+            normalizedTingkatKeanggotaan === "DPC"
+              ? matchedDpc.kode_kabupaten
+              : null;
           resolvedCabangUuid = matchedDpc.cabang?.uuid || null;
 
           // Enforcement territorial scope untuk non-superadmin
@@ -1012,6 +1086,8 @@ export async function validateImportFile(params: {
         resolvedKodeProvinsi,
         resolvedKodeKabupaten,
         resolvedCabangUuid,
+        normalizedJenisPengajuan,
+        normalizedTingkatKeanggotaan,
         normalizedPendidikan,
         normalizedTanggalLahir,
         normalizedNoWa,

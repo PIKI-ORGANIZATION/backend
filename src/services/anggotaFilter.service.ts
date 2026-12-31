@@ -3,7 +3,10 @@ import {
   RequestScope,
   buildAnggotaScopeWhere,
 } from "../middlewares/scope.middleware";
-import { getAnggotaUuidsByWilayah } from "./publicWilayahStats.service";
+import {
+  getAnggotaUuidsByWilayah,
+  normalizeProvinceName,
+} from "./publicWilayahStats.service";
 
 export const UUID_REGEX =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -18,6 +21,7 @@ export interface ParsedAnggotaDemografiFilter {
   pendidikanUuid: string[];
   bidangProfesiUuid: string[];
   pekerjaanUuid: string[];
+  wilayahProvinsi: string[];
   kodeProvinsi: string[];
   kodeKabupaten: string[];
   statusKta: string[];
@@ -143,8 +147,15 @@ export function parseAnggotaDemografiFilter(
   const pendidikanRaw = extractQueryArray(query, "pendidikanUuid");
   const bidangProfesiRaw = extractQueryArray(query, "bidangProfesiUuid");
   const pekerjaanRaw = extractQueryArray(query, "pekerjaanUuid");
-  const kodeProvinsi = extractQueryArray(query, "kodeProvinsi");
-  const kodeKabupaten = extractQueryArray(query, "kodeKabupaten");
+  const wilayahProvinsi = extractQueryArray(query, "wilayahProvinsi").map((c) =>
+    c.replace(/\./g, "").trim(),
+  );
+  const kodeProvinsi = extractQueryArray(query, "kodeProvinsi").map((c) =>
+    c.replace(/\./g, "").trim(),
+  );
+  const kodeKabupaten = extractQueryArray(query, "kodeKabupaten").map((c) =>
+    c.replace(/\./g, "").trim(),
+  );
   const statusKta = extractQueryArray(query, "statusKta");
   const statusKeanggotaan = extractQueryArray(query, "statusKeanggotaan");
   const sumberRaw = extractQueryArray(query, "sumberPendaftaran");
@@ -169,8 +180,9 @@ export function parseAnggotaDemografiFilter(
     pekerjaanUuid: pekerjaanRaw.filter(
       (v) => v === "unmapped" || UUID_REGEX.test(v),
     ),
-    kodeProvinsi,
-    kodeKabupaten,
+    wilayahProvinsi: Array.from(new Set(wilayahProvinsi.filter(Boolean))),
+    kodeProvinsi: Array.from(new Set(kodeProvinsi.filter(Boolean))),
+    kodeKabupaten: Array.from(new Set(kodeKabupaten.filter(Boolean))),
     statusKta,
     statusKeanggotaan,
     sumberPendaftaran: sumberRaw.filter((v) =>
@@ -180,6 +192,136 @@ export function parseAnggotaDemografiFilter(
     usiaMax: usiaBelumDiisi ? undefined : usiaMax,
     usiaBelumDiisi,
   };
+}
+
+const PROVINCE_SEARCH_ALIASES: Record<string, string[]> = {
+  "daerah khusus ibukota jakarta": ["DKI Jakarta", "Jakarta"],
+  "daerah istimewa yogyakarta": ["DI Yogyakarta", "Yogyakarta", "DIY"],
+  "kepulauan bangka belitung": ["Bangka Belitung", "Kep. Bangka Belitung"],
+  "kepulauan riau": ["Kep. Riau", "Kepri"],
+  "nusa tenggara barat": ["NTB"],
+  "nusa tenggara timur": ["NTT"],
+};
+
+async function resolveProvinceNameVariants(
+  kodeList: string[],
+): Promise<string[]> {
+  if (kodeList.length === 0) return [];
+  const rows = await prisma.dataMasterWilayah.findMany({
+    where: { kode_provinsi: { in: kodeList } },
+    distinct: ["kode_provinsi"],
+    select: { kode_provinsi: true, nama_provinsi: true },
+  });
+  const names = new Set<string>();
+  for (const row of rows) {
+    const nama = row.nama_provinsi?.trim();
+    if (!nama) continue;
+    names.add(nama);
+    const norm = normalizeProvinceName(nama);
+    const aliases = PROVINCE_SEARCH_ALIASES[norm];
+    if (aliases) {
+      for (const alias of aliases) names.add(alias);
+    }
+  }
+  return Array.from(names);
+}
+
+/**
+ * Membangun kondisi filter Wilayah (Provinsi) untuk model Anggota.
+ * Mencocokkan provinsi KTP (kodeProvinsiKtp / provinsiKtp), provinsi anggota,
+ * registrasi (kodeProvinsiKtp / kode_provinsi), serta provinsi cabang.
+ */
+export async function buildWilayahProvinsiAnggotaCondition(
+  kodeProvinsiList: string[],
+): Promise<Record<string, any> | null> {
+  const cleanCodes = Array.from(
+    new Set(kodeProvinsiList.map((c) => c.replace(/\./g, "").trim()).filter(Boolean)),
+  );
+  if (cleanCodes.length === 0) return null;
+
+  const [nameVariants, uuidSets] = await Promise.all([
+    resolveProvinceNameVariants(cleanCodes),
+    Promise.all(
+      cleanCodes.map((kodeProv) =>
+        getAnggotaUuidsByWilayah({ kodeProvinsi: kodeProv }),
+      ),
+    ),
+  ]);
+
+  const matchedUuids = Array.from(new Set(uuidSets.flat()));
+  const orList: Record<string, any>[] = [
+    { kodeProvinsiKtp: { in: cleanCodes } },
+    {
+      akun: {
+        is: {
+          registrasiList: {
+            is: {
+              OR: [
+                { kodeProvinsiKtp: { in: cleanCodes } },
+                { kode_provinsi: { in: cleanCodes } },
+              ],
+            },
+          },
+        },
+      },
+    },
+    {
+      cabang: {
+        is: {
+          dpdRef: { is: { kodeProvinsi: { in: cleanCodes } } },
+        },
+      },
+    },
+    {
+      cabang: {
+        is: {
+          dpcRef: { is: { kode_provinsi: { in: cleanCodes } } },
+        },
+      },
+    },
+  ];
+
+  for (const name of nameVariants) {
+    orList.push(
+      { provinsiKtp: { equals: name, mode: "insensitive" } },
+      { provinsi: { equals: name, mode: "insensitive" } },
+      { cabang: { is: { provinsi: { equals: name, mode: "insensitive" } } } },
+    );
+  }
+
+  if (matchedUuids.length > 0) {
+    orList.push({ uuid: { in: matchedUuids } });
+  }
+
+  return { OR: orList };
+}
+
+/**
+ * Membangun kondisi filter Wilayah (Provinsi) untuk model Registrasi.
+ */
+export async function buildWilayahProvinsiRegistrasiCondition(
+  kodeProvinsiList: string[],
+): Promise<Record<string, any> | null> {
+  const cleanCodes = Array.from(
+    new Set(kodeProvinsiList.map((c) => c.replace(/\./g, "").trim()).filter(Boolean)),
+  );
+  if (cleanCodes.length === 0) return null;
+
+  const nameVariants = await resolveProvinceNameVariants(cleanCodes);
+  const orList: Record<string, any>[] = [
+    { kodeProvinsiKtp: { in: cleanCodes } },
+    { kode_provinsi: { in: cleanCodes } },
+  ];
+
+  for (const name of nameVariants) {
+    orList.push(
+      { provinsiKtp: { equals: name, mode: "insensitive" } },
+      { dpd: { contains: name, mode: "insensitive" } },
+      { cabang: { is: { provinsi: { equals: name, mode: "insensitive" } } } },
+    );
+  }
+
+  return { OR: orList };
 }
 
 /**
@@ -282,8 +424,34 @@ export async function buildDemografiFilterConditions(
     });
   }
 
-  // 8. Multi-Wilayah (kodeKabupaten lebih spesifik daripada kodeProvinsi; dukung array!)
-  if (includeWilayah) {
+  // 8. Filter Wilayah (Provinsi) - independen dari filter Cabang (DPD/DPC)
+  if (filters.wilayahProvinsi.length > 0) {
+    const wilayahCond = await buildWilayahProvinsiAnggotaCondition(
+      filters.wilayahProvinsi,
+    );
+    if (wilayahCond) {
+      andConditions.push(wilayahCond);
+    }
+  }
+
+  // 9. Filter Cabang (DPD = kodeProvinsi, DPC = kodeKabupaten)
+  // Jika DPD & DPC dipilih bersamaan:
+  // - DPC di dalam DPD yang sama mempersempit DPD tersebut ke DPC terpilih
+  // - DPD dari provinsi lain tetap ikut digabungkan (OR)
+  if (
+    includeWilayah &&
+    (filters.kodeKabupaten.length > 0 || filters.kodeProvinsi.length > 0)
+  ) {
+    const cabangOr: Record<string, any>[] = [];
+    const dpcProvPrefixes = new Set(
+      filters.kodeKabupaten
+        .filter((k) => k.length >= 2)
+        .map((k) => k.slice(0, 2)),
+    );
+    const standaloneDpdCodes = filters.kodeProvinsi.filter(
+      (kodeProv) => !dpcProvPrefixes.has(kodeProv),
+    );
+
     if (filters.kodeKabupaten.length > 0) {
       const uuidSets = await Promise.all(
         filters.kodeKabupaten.map((kodeKab) =>
@@ -291,7 +459,7 @@ export async function buildDemografiFilterConditions(
         ),
       );
       const matchedUuids = Array.from(new Set(uuidSets.flat()));
-      const orList: Record<string, any>[] = [
+      cabangOr.push(
         {
           akun: {
             is: {
@@ -310,24 +478,25 @@ export async function buildDemografiFilterConditions(
             },
           },
         },
-      ];
+      );
       if (matchedUuids.length > 0) {
-        orList.push({ uuid: { in: matchedUuids } });
+        cabangOr.push({ uuid: { in: matchedUuids } });
       }
-      andConditions.push({ OR: orList });
-    } else if (filters.kodeProvinsi.length > 0) {
+    }
+
+    if (standaloneDpdCodes.length > 0) {
       const uuidSets = await Promise.all(
-        filters.kodeProvinsi.map((kodeProv) =>
+        standaloneDpdCodes.map((kodeProv) =>
           getAnggotaUuidsByWilayah({ kodeProvinsi: kodeProv }),
         ),
       );
       const matchedUuids = Array.from(new Set(uuidSets.flat()));
-      const orList: Record<string, any>[] = [
+      cabangOr.push(
         {
           akun: {
             is: {
               registrasiList: {
-                is: { kode_provinsi: { in: filters.kodeProvinsi } },
+                is: { kode_provinsi: { in: standaloneDpdCodes } },
               },
             },
           },
@@ -336,7 +505,7 @@ export async function buildDemografiFilterConditions(
           cabang: {
             is: {
               dpdRef: {
-                is: { kodeProvinsi: { in: filters.kodeProvinsi } },
+                is: { kodeProvinsi: { in: standaloneDpdCodes } },
               },
             },
           },
@@ -345,16 +514,19 @@ export async function buildDemografiFilterConditions(
           cabang: {
             is: {
               dpcRef: {
-                is: { kode_provinsi: { in: filters.kodeProvinsi } },
+                is: { kode_provinsi: { in: standaloneDpdCodes } },
               },
             },
           },
         },
-      ];
+      );
       if (matchedUuids.length > 0) {
-        orList.push({ uuid: { in: matchedUuids } });
+        cabangOr.push({ uuid: { in: matchedUuids } });
       }
-      andConditions.push({ OR: orList });
+    }
+
+    if (cabangOr.length > 0) {
+      andConditions.push({ OR: cabangOr });
     }
   }
 

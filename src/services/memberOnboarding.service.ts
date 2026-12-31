@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import bcrypt from "bcrypt";
-import { Prisma, SumberPendaftaran } from "@prisma/client";
+import { JenisPengajuan, Prisma, SumberPendaftaran, TingkatKeanggotaan } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { sendRegistrasiAktivasiKtaEmail } from "../config/email";
 import {
@@ -8,6 +8,12 @@ import {
   normalizeProvinceName,
   normalizeRegencyName,
 } from "./publicWilayahStats.service";
+import {
+  normalizeJenisPengajuan,
+  normalizeTingkatKeanggotaan,
+  resolveWilayahKtpData,
+  validateKeanggotaanHierarchy,
+} from "../utils/keanggotaan.util";
 
 export type ActivationMode = "DIRECT_ACTIVE" | "PENDING_VERIFICATION";
 
@@ -28,6 +34,12 @@ export interface CmsMemberOnboardingInput {
   kode_provinsi?: string | null;
   kode_kabupaten?: string | null;
   cabangUuid?: string | null;
+  jenisPengajuan?: JenisPengajuan | string | null;
+  tingkatKeanggotaan?: TingkatKeanggotaan | string | null;
+  kodeProvinsiKtp?: string | null;
+  provinsiKtp?: string | null;
+  kodeKabupatenKtp?: string | null;
+  kabupatenKotaKtp?: string | null;
   customNoKta?: string | null;
   fileKtpUrl?: string | null;
   source: SumberPendaftaran;
@@ -522,6 +534,28 @@ export async function createMemberFromCms(
   const activationMode: ActivationMode = input.activationMode || "DIRECT_ACTIVE";
   const isDirectActive = activationMode === "DIRECT_ACTIVE";
 
+  const inferredTingkat: TingkatKeanggotaan =
+    input.dpc || input.kode_kabupaten
+      ? "DPC"
+      : input.dpd || input.kode_provinsi
+        ? "DPD"
+        : "DPP";
+  const jenisPengajuan = normalizeJenisPengajuan(input.jenisPengajuan, "ANGGOTA");
+  const tingkatKeanggotaan = normalizeTingkatKeanggotaan(
+    input.tingkatKeanggotaan,
+    inferredTingkat,
+  );
+
+  validateKeanggotaanHierarchy({
+    jenisPengajuan,
+    tingkatKeanggotaan,
+    dpc: tingkatKeanggotaan === "DPC" ? input.dpc : null,
+    dpd: tingkatKeanggotaan === "DPP" ? null : input.dpd,
+    kode_kabupaten: tingkatKeanggotaan === "DPC" ? input.kode_kabupaten : null,
+    kode_provinsi: tingkatKeanggotaan === "DPP" ? null : input.kode_provinsi,
+    requireWilayah: true,
+  });
+
   let plainPassword: string | null = null;
   let hashedPassword: string | null = null;
   if (isDirectActive) {
@@ -546,13 +580,44 @@ export async function createMemberFromCms(
       throw new Error(`Email "${email}" sudah terdaftar di sistem.`);
     }
 
-    // 2. Resolve Wilayah (DPC -> DPD + kode wilayah + Cabang) & Master Data
-    const wilayah = await resolveWilayahForMember(tx, {
-      dpc: input.dpc,
-      dpd: input.dpd,
-      kode_provinsi: input.kode_provinsi,
-      kode_kabupaten: input.kode_kabupaten,
-      cabangUuid: input.cabangUuid,
+    // 2. Resolve Wilayah (DPP/DPD/DPC + Cabang), Wilayah KTP & Master Data
+    const wilayah =
+      tingkatKeanggotaan === "DPP"
+        ? {
+            dpc: null,
+            dpd: null,
+            kode_provinsi: null,
+            kode_kabupaten: null,
+            cabangUuid:
+              (
+                await tx.cabang.findFirst({
+                  where: { isCabang: false },
+                  select: { uuid: true },
+                })
+              )?.uuid ?? null,
+          }
+        : await resolveWilayahForMember(tx, {
+            dpc: tingkatKeanggotaan === "DPC" ? input.dpc : null,
+            dpd: input.dpd,
+            kode_provinsi: input.kode_provinsi,
+            kode_kabupaten:
+              tingkatKeanggotaan === "DPC" ? input.kode_kabupaten : null,
+            cabangUuid: input.cabangUuid,
+          });
+
+    if (tingkatKeanggotaan === "DPD") {
+      wilayah.dpc = null;
+      wilayah.kode_kabupaten = null;
+    }
+
+    const ktpWilayah = await resolveWilayahKtpData(tx, {
+      kodeProvinsiKtp: input.kodeProvinsiKtp,
+      provinsiKtp: input.provinsiKtp,
+      kodeKabupatenKtp: input.kodeKabupatenKtp,
+      kabupatenKotaKtp: input.kabupatenKotaKtp,
+      alamatKtp,
+      fallbackKota: input.kotaDomisili || wilayah.dpc || null,
+      fallbackProvinsi: wilayah.dpd || null,
     });
 
     const master = await resolveMasterReferences(tx, {
@@ -561,13 +626,17 @@ export async function createMemberFromCms(
       pekerjaan: input.pekerjaan,
     });
 
-    const kotaDomisili = input.kotaDomisili?.trim() || wilayah.dpc || null;
+    const kotaDomisili =
+      input.kotaDomisili?.trim() ||
+      ktpWilayah.kabupatenKotaKtp ||
+      wilayah.dpc ||
+      null;
 
     let initialStatusVerifikasi = "APPROVED_DPP";
     if (!isDirectActive) {
-      if (wilayah.dpc || wilayah.kode_kabupaten) {
+      if (tingkatKeanggotaan === "DPC") {
         initialStatusVerifikasi = "PENDING_VERIFIKASI_DPC";
-      } else if (wilayah.dpd || wilayah.kode_provinsi) {
+      } else if (tingkatKeanggotaan === "DPD") {
         initialStatusVerifikasi = "PENDING_VERIFIKASI_DPD";
       } else {
         initialStatusVerifikasi = "PENDING_VERIFIKASI_DPP";
@@ -592,6 +661,12 @@ export async function createMemberFromCms(
         fileKtpUrl: input.fileKtpUrl || null,
         sumberPendaftaran: input.source,
         importBatchId: input.importBatchId || null,
+        jenisPengajuan,
+        tingkatKeanggotaan,
+        kodeProvinsiKtp: ktpWilayah.kodeProvinsiKtp,
+        provinsiKtp: ktpWilayah.provinsiKtp,
+        kodeKabupatenKtp: ktpWilayah.kodeKabupatenKtp,
+        kabupatenKotaKtp: ktpWilayah.kabupatenKotaKtp,
         dpd: wilayah.dpd,
         dpc: wilayah.dpc,
         kode_provinsi: wilayah.kode_provinsi,
@@ -628,10 +703,10 @@ export async function createMemberFromCms(
     let username: string | null = null;
 
     if (isDirectActive && hashedPassword) {
-      // 4. Terbitkan Nomor KTA yang collision-safe
+      // 4. Terbitkan Nomor KTA yang collision-safe (PP.KK dari Wilayah KTP)
       noKta = await generateSafeNoKta(tx, {
-        kodeProvinsi: wilayah.kode_provinsi,
-        kodeKabupaten: wilayah.kode_kabupaten,
+        kodeProvinsi: ktpWilayah.kodeProvinsiKtp || wilayah.kode_provinsi,
+        kodeKabupaten: ktpWilayah.kodeKabupatenKtp || wilayah.kode_kabupaten,
         tanggalLahir,
         customNoKta: input.customNoKta,
       });
@@ -646,8 +721,14 @@ export async function createMemberFromCms(
           alamat: alamatDomisili,
           alamatKtp,
           noWa,
-          provinsi: wilayah.dpd,
+          provinsi: wilayah.dpd || ktpWilayah.provinsiKtp,
           kotaDomisili,
+          jenisPengajuan,
+          tingkatKeanggotaan,
+          kodeProvinsiKtp: ktpWilayah.kodeProvinsiKtp,
+          provinsiKtp: ktpWilayah.provinsiKtp,
+          kodeKabupatenKtp: ktpWilayah.kodeKabupatenKtp,
+          kabupatenKotaKtp: ktpWilayah.kabupatenKotaKtp,
           cabangUuid: wilayah.cabangUuid,
           pendidikanUuid: master.pendidikanUuid,
           pekerjaanUuid: master.pekerjaanUuid,

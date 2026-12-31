@@ -34,6 +34,7 @@ export const exportAnggotas = async (req: Request, res: Response) => {
       bidangStudiUuid,
       bidangMinatUuid,
       cabangUuid,
+      wilayahProvinsi,
       kodeProvinsi,
       kodeKabupaten,
       statusKta,
@@ -55,6 +56,7 @@ export const exportAnggotas = async (req: Request, res: Response) => {
       bidangStudiUuid,
       bidangMinatUuid,
       cabangUuid,
+      wilayahProvinsi,
       kodeProvinsi,
       kodeKabupaten,
       statusKta,
@@ -670,6 +672,13 @@ export const createCmsAnggota = async (req: Request, res: Response) => {
             return;
           }
         }
+        if (body.tingkatKeanggotaan && String(body.tingkatKeanggotaan).toUpperCase() === "DPP") {
+          res.status(403).json({
+            success: false,
+            message: "Hanya SuperAdmin DPP yang dapat menambahkan keanggotaan tingkat DPP.",
+          });
+          return;
+        }
         scopedKodeProvinsi = scope.kodeProvinsi;
       } else {
         res.status(403).json({
@@ -679,6 +688,13 @@ export const createCmsAnggota = async (req: Request, res: Response) => {
         return;
       }
     }
+
+    const effectiveTingkat =
+      scope && !scope.isSuperAdmin
+        ? scope.tingkat === "DPC"
+          ? "DPC"
+          : body.tingkatKeanggotaan || "DPC"
+        : body.tingkatKeanggotaan;
 
     const result = await createMemberFromCms({
       namaLengkap: body.namaLengkap,
@@ -692,6 +708,12 @@ export const createCmsAnggota = async (req: Request, res: Response) => {
       bidangProfesi: body.bidangProfesi,
       pekerjaan: body.pekerjaan,
       motivasiBergabung: body.motivasiBergabung,
+      jenisPengajuan: body.jenisPengajuan,
+      tingkatKeanggotaan: effectiveTingkat,
+      kodeProvinsiKtp: body.kodeProvinsiKtp,
+      provinsiKtp: body.provinsiKtp,
+      kodeKabupatenKtp: body.kodeKabupatenKtp,
+      kabupatenKotaKtp: body.kabupatenKotaKtp,
       dpc: scopedDpc,
       dpd: scopedDpd,
       kode_provinsi: scopedKodeProvinsi,
