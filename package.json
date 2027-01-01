@@ -9,6 +9,7 @@
     "start": "bun dist/server.js",
     "seed": "bun prisma/seed.ts",
     "seed:seedPageSetting": "bun prisma/seedPageSetting.ts",
+    "seed:registrasi-dummy": "bun prisma/seedRegistrasiDummy.ts",
     "db:generate": "bun scripts/with-db-url.ts bunx prisma generate",
     "db:migrate": "bun scripts/with-db-url.ts bunx prisma migrate dev",
     "db:migrate:status": "bun scripts/with-db-url.ts bunx prisma migrate status",

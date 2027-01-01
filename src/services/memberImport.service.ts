@@ -15,6 +15,7 @@ import {
   normalizeJenisPengajuan,
   normalizeTingkatKeanggotaan,
 } from "../utils/keanggotaan.util";
+import { formatNoKtaTampilan, varianNoKta } from "../utils/noKta.util";
 
 export const IMPORTS_DIR = path.resolve(
   process.cwd(),
@@ -464,7 +465,7 @@ export async function buildTemplateXlsx(): Promise<ExcelJS.Workbook> {
     "4. Nomor WhatsApp: isi 8–20 digit angka (contoh: 081234567890). Awali tanda kutip (') jika Excel menghilangkan angka 0 di depan.",
     "5. Wilayah DPC / Cabang: WAJIB menggunakan nama DPC dari dropdown / sheet 'Referensi Master'. Sistem otomatis menautkan DPD Provinsi dan Cabang sesuai DPC tersebut.",
     "6. Alamat KTP bersifat opsional — jika dikosongkan otomatis disamakan dengan Alamat Domisili.",
-    "7. No. KTA Eksisting bersifat opsional — isi hanya jika migrasi anggota lama yang sudah memiliki Nomor KTA. Jika dikosongkan, sistem menerbitkan Nomor KTA baru secara otomatis.",
+    "7. No. KTA Eksisting bersifat opsional — isi hanya jika migrasi anggota lama yang sudah memiliki Nomor KTA. Format baru: NNNN.AA.BB.DDMMYY (contoh 0275.18.71.090865). Format lama AA.BB.NNNN.DDMMYY tetap diterima dan disimpan dalam format baru. Jika dikosongkan, sistem menerbitkan Nomor KTA baru secara otomatis.",
     `8. Baris contoh dengan email '${EXAMPLE_EMAIL}' akan diabaikan otomatis saat import, atau silakan hapus sebelum unggah.`,
     `9. Maksimal ${MAX_IMPORT_ROWS.toLocaleString("id-ID")} baris per sekali unggah berkas.`,
   ];
@@ -858,7 +859,7 @@ export async function validateImportFile(params: {
   const candidateNoKtas = Array.from(
     new Set(
       parsedRows
-        .map((r) => r.data.customNoKta.trim())
+        .flatMap((r) => varianNoKta(r.data.customNoKta.trim()))
         .filter((k) => k.length > 0),
     ),
   );
@@ -903,7 +904,7 @@ export async function validateImportFile(params: {
     ...existingRegs.map((r) => r.email.trim().toLowerCase()),
   ]);
   const dbNoKtaSet = new Set<string>(
-    existingKtas.map((k) => k.noKta || "").filter(Boolean),
+    existingKtas.flatMap((k) => (k.noKta ? varianNoKta(k.noKta) : [])),
   );
 
   const seenEmailsInFile = new Map<string, number>();
@@ -1053,16 +1054,17 @@ export async function validateImportFile(params: {
       // 8. No. KTA Eksisting (opsional)
       const trimmedKta = data.customNoKta.trim();
       if (trimmedKta) {
-        if (dbNoKtaSet.has(trimmedKta)) {
+        const kunciKta = formatNoKtaTampilan(trimmedKta) || trimmedKta;
+        if (varianNoKta(trimmedKta).some((varian) => dbNoKtaSet.has(varian))) {
           errors.push(`No. KTA "${trimmedKta}" sudah terdaftar di sistem`);
           isDupNoKta = true;
-        } else if (seenNoKtaInFile.has(trimmedKta)) {
+        } else if (seenNoKtaInFile.has(kunciKta)) {
           errors.push(
-            `No. KTA duplikat di dalam berkas (baris ${seenNoKtaInFile.get(trimmedKta)})`,
+            `No. KTA duplikat di dalam berkas (baris ${seenNoKtaInFile.get(kunciKta)})`,
           );
           isDupNoKta = true;
         } else {
-          seenNoKtaInFile.set(trimmedKta, rowNumber);
+          seenNoKtaInFile.set(kunciKta, rowNumber);
         }
       }
 

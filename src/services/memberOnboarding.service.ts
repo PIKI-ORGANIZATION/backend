@@ -14,6 +14,12 @@ import {
   resolveWilayahKtpData,
   validateKeanggotaanHierarchy,
 } from "../utils/keanggotaan.util";
+import {
+  formatNoKtaBaru,
+  formatNoKtaTampilan,
+  nomorUrutNoKta,
+  varianNoKta,
+} from "../utils/noKta.util";
 
 export type ActivationMode = "DIRECT_ACTIVE" | "PENDING_VERIFICATION";
 
@@ -165,9 +171,17 @@ export async function generateUniqueUsername(
   return `${prefix}${Date.now().toString().slice(-6)}`;
 }
 
+async function noKtaSudahDipakai(tx: Prisma.TransactionClient, noKta: string) {
+  const existing = await tx.anggota.findFirst({
+    where: { noKta: { in: varianNoKta(noKta) } },
+    select: { uuid: true },
+  });
+  return Boolean(existing);
+}
+
 /**
- * Collision-safe KTA generator (PP.KK.UUUU.DDMMYY).
- * Replaces legacy count()+1 logic that collides on bulk insert or deletions.
+ * Collision-safe KTA generator, format baru NNNN.AA.BB.DDMMYY.
+ * Nomor urut melanjutkan nomor terbesar yang sudah ada, baik format lama maupun baru.
  */
 export async function generateSafeNoKta(
   tx: Prisma.TransactionClient,
@@ -180,44 +194,47 @@ export async function generateSafeNoKta(
 ): Promise<string> {
   const trimmedCustom = params.customNoKta?.trim();
   if (trimmedCustom) {
-    const existing = await tx.anggota.findUnique({
-      where: { noKta: trimmedCustom },
-      select: { uuid: true },
-    });
-    if (existing) {
+    // Nomor custom berformat lama langsung disimpan dalam format baru.
+    const nomorCustom = formatNoKtaTampilan(trimmedCustom) || trimmedCustom;
+    if (await noKtaSudahDipakai(tx, nomorCustom)) {
       throw new Error(`Nomor KTA "${trimmedCustom}" sudah terdaftar di sistem.`);
     }
-    return trimmedCustom;
+    return nomorCustom;
   }
 
-  const pp = (params.kodeProvinsi || "00").replace(/\D/g, "").padStart(2, "0").slice(-2);
-  const kk = (params.kodeKabupaten || "00").replace(/\D/g, "").padStart(2, "0").slice(-2);
+  const provinsi = (params.kodeProvinsi || "00").replace(/\D/g, "").padStart(2, "0").slice(-2);
+  const kabupaten = (params.kodeKabupaten || "00").replace(/\D/g, "").padStart(2, "0").slice(-2);
 
   const dob = params.tanggalLahir;
   const dd = String(dob.getUTCDate()).padStart(2, "0");
   const mm = String(dob.getUTCMonth() + 1).padStart(2, "0");
   const yy = String(dob.getUTCFullYear()).slice(-2);
-  const ddmmyy = `${dd}${mm}${yy}`;
+  const tanggalLahir = `${dd}${mm}${yy}`;
 
-  const totalKta = await tx.anggota.count({
+  const semuaNoKta = await tx.anggota.findMany({
     where: { noKta: { not: null } },
+    select: { noKta: true },
   });
+  const urutTerbesar = semuaNoKta.reduce(
+    (max, row) => Math.max(max, nomorUrutNoKta(row.noKta) ?? 0),
+    0,
+  );
 
-  let seq = totalKta + 1;
+  let seq = urutTerbesar + 1;
   for (let attempt = 0; attempt < 250; attempt++) {
-    const uuuu = String(seq).padStart(4, "0");
-    const candidate = `${pp}.${kk}.${uuuu}.${ddmmyy}`;
-    const exists = await tx.anggota.findUnique({
-      where: { noKta: candidate },
-      select: { uuid: true },
+    const candidate = formatNoKtaBaru({
+      urut: String(seq).padStart(4, "0"),
+      provinsi,
+      kabupaten,
+      tanggalLahir,
     });
-    if (!exists) return candidate;
+    if (!(await noKtaSudahDipakai(tx, candidate))) return candidate;
     seq += 1;
   }
 
   // Fallback with random 4-digit suffix if sequence is extraordinarily dense
   const fallbackSeq = String(crypto.randomInt(1000, 9999));
-  return `${pp}.${kk}.${fallbackSeq}.${ddmmyy}`;
+  return formatNoKtaBaru({ urut: fallbackSeq, provinsi, kabupaten, tanggalLahir });
 }
 
 interface CachedMasterWilayahRow {
@@ -703,7 +720,7 @@ export async function createMemberFromCms(
     let username: string | null = null;
 
     if (isDirectActive && hashedPassword) {
-      // 4. Terbitkan Nomor KTA yang collision-safe (PP.KK dari Wilayah KTP)
+      // 4. Terbitkan Nomor KTA format baru NNNN.AA.BB.DDMMYY (AA.BB dari Wilayah KTP)
       noKta = await generateSafeNoKta(tx, {
         kodeProvinsi: ktpWilayah.kodeProvinsiKtp || wilayah.kode_provinsi,
         kodeKabupaten: ktpWilayah.kodeKabupatenKtp || wilayah.kode_kabupaten,

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { KtaService } from '../services/kta.service';
 import prisma from '../config/prisma';
 import { resolveKtaWilayahFromRecord } from '../utils/keanggotaan.util';
+import { formatNoKtaTampilan } from '../utils/noKta.util';
 
 export class KtaController {
   public static async downloadKta(req: Request, res: Response): Promise<void> {
@@ -23,7 +24,7 @@ export class KtaController {
 
       let noKta = "BELUM ADA NIA";
       if (akun?.anggota?.noKta && akun?.anggota?.statusKta === "ACTIVE") {
-        noKta = akun.anggota.noKta;
+        noKta = formatNoKtaTampilan(akun.anggota.noKta) || akun.anggota.noKta;
       }
 
       const jwtCabangName =
